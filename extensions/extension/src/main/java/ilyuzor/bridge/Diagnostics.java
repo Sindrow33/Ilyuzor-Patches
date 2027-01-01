@@ -45,6 +45,25 @@ final class Diagnostics {
         recentOp=op;recentId=requestId;recentAt=System.currentTimeMillis();
         record(op,requestId,success?"succeeded":"failed",error,code);
     }
+    static void skipped(String op,String requestId,String code){
+        if(!enabled()||"diagnostics.list".equals(op))return;
+        record(op,requestId,"skipped",null,code);
+    }
+    private static JSONArray recentProcessExits(Context c,long since){
+        JSONArray output=new JSONArray();
+        try{
+            android.app.ActivityManager am=c.getSystemService(android.app.ActivityManager.class);
+            if(am==null)return output;
+            java.util.List<android.app.ApplicationExitInfo> exits=am.getHistoricalProcessExitReasons(c.getPackageName(),0,8);
+            for(android.app.ApplicationExitInfo exit:exits){
+                if(output.length()>=5)break;
+                if(exit.getTimestamp()<since)continue;
+                output.put(new JSONObject().put("time",exit.getTimestamp()).put("reason",exit.getReason())
+                    .put("status",exit.getStatus()).put("importance",exit.getImportance()));
+            }
+        }catch(Throwable ignored){}
+        return output;
+    }
     private static synchronized void record(String op,String id,String status,Throwable failure,String code){
         if(!enabled()||!op.matches("[a-z_]+\\.[a-z_]+")||!id.matches("[a-f0-9-]{36}"))return;
         try{
@@ -70,6 +89,6 @@ final class Diagnostics {
     static synchronized JSONObject read(Context c)throws Exception {
         SharedPreferences p=prefs(c);long until=p.getLong("until",0);
         if(System.currentTimeMillis()>=until){p.edit().remove("events").apply();return new JSONObject().put("enabled",false).put("events",new JSONArray());}
-        return new JSONObject().put("enabled",true).put("expires_at",until).put("events",new JSONArray(p.getString("events","[]")));
+        return new JSONObject().put("enabled",true).put("expires_at",until).put("events",new JSONArray(p.getString("events","[]"))).put("system_exit_history",recentProcessExits(c,System.currentTimeMillis()-WINDOW));
     }
 }

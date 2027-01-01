@@ -177,8 +177,10 @@ public final class Bridge {
             SharedPreferences p=prefs(c);
             if(p.contains("seen_"+id)){
                 result=new JSONObject().put("error","duplicate_or_uncertain_command");
+                try{Diagnostics.skipped(command.getString("operation"),id,"duplicate_or_uncertain_command");}catch(Throwable ignored){}
             }else if(paused||!foreground()||config!=conf||NativeUlives.profile()!=conf.profile){
                 result=new JSONObject().put("error","profile_or_connection_changed");
+                try{Diagnostics.skipped(command.getString("operation"),id,"profile_or_connection_changed");}catch(Throwable ignored){}
             }else{
                 if(!p.edit().putBoolean("seen_"+id,true).commit())throw new IllegalStateException("journal unavailable");
                 String op=command.getString("operation");
