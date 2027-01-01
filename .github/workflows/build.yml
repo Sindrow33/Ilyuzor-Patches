@@ -5,28 +5,44 @@ on:
     paths:
       - 'patches/**'
       - 'extensions/**'
-      - 'gradle/**'
-      - 'gradlew'
-      - '**.gradle.kts'
+      - '.github/workflows/build.yml'
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: MorpheApp/morphe-patches-template
+          ref: f11df4fe8cb0eec710619ac9e0af8f7d2507a7ef
+          path: toolchain
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare pinned Morphe toolchain
+        run: |
+          find toolchain/patches/src/main/kotlin -mindepth 1 -maxdepth 1 ! -name util -exec rm -rf {} +
+          rm -rf toolchain/patches/src/main/resources
+          mkdir -p toolchain/patches/src/main/resources
+          rm -rf toolchain/extensions/extension/src/main/java
+          mkdir -p toolchain/extensions/extension/src/main/java
+          cp -a patches/src/main/kotlin/. toolchain/patches/src/main/kotlin/
+          cp -a extensions/extension/src/main/java/. toolchain/extensions/extension/src/main/java/
+          sed -i 's/group = "app.template"/group = "ilyuzor.patches"/;s/UserXYZ Patches/Ilyuzor Patches/;s/Patches for apps I like/Personal ULives bridge/;s#git@github.com:UserXYZ/morphe-patches.git#https://github.com/Sindrow33/Ilyuzor-Patches#;s/Awesome dev/Ilyuzor/' toolchain/patches/build.gradle.kts
+          sed -i 's/version = 1.0.0/version = 0.1.0-dev.1/' toolchain/gradle.properties
       - name: Build and verify MPP
+        working-directory: toolchain
         run: |
           bash ./gradlew --no-daemon buildAndroid
           test -n "$(find patches/build/libs -name '*.mpp' -print -quit)"
       - uses: actions/upload-artifact@v4
         with:
           name: morphe-patches
-          path: patches/build/libs/*.mpp
+          path: toolchain/patches/build/libs/*.mpp
           if-no-files-found: error
