@@ -1,0 +1,56 @@
+name: Publish signed personal patches
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'release-input/patches-0.1.0-dev.2.mpp'
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify new signer and bundle metadata
+        run: |
+          set -euo pipefail
+          node <<'JS'
+          const fs=require('fs'), c=require('crypto');
+          const file='release-input/patches-0.1.0-dev.2.mpp';
+          const data=fs.readFileSync(file);
+          const pub=fs.readFileSync('release-input/morphe-signing.pub','utf8').trim();
+          const raw=Buffer.from(pub,'base64');
+          if(c.createHash('sha256').update(raw).digest('hex')!=='2a44f60fe71dccf191fe600b598411d1e70f60d30dd3e7fc9778bc3588a8cd10')throw Error('wrong public signer');
+          const magic=Buffer.from('MorpheSig1 ');
+          const i=data.lastIndexOf(magic);
+          if(i<22||data.readUInt32LE(i-22)!==0x06054b50||data.readUInt16LE(i-2)!==data.length-i)throw Error('invalid signed zip');
+          const [label,key,sig]=data.subarray(i).toString('ascii').split(' ');
+          if(label!=='MorpheSig1'||key!==pub)throw Error('wrong zip signer');
+          const unsigned=Buffer.concat([data.subarray(0,i-2),Buffer.alloc(2)]);
+          const message=Buffer.concat([Buffer.from('MorpheSig1'),c.createHash('sha256').update(unsigned).digest()]);
+          const publicKey=c.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),raw]),format:'der',type:'spki'});
+          if(!c.verify(null,message,publicKey,Buffer.from(sig,'base64')))throw Error('invalid signature');
+          console.log('Verified Ed25519 signature / SHA-256:',c.createHash('sha256').update(data).digest('hex'));
+          JS
+          unzip -tq release-input/patches-0.1.0-dev.2.mpp
+          unzip -p release-input/patches-0.1.0-dev.2.mpp META-INF/MANIFEST.MF | grep -Fx 'Version: 0.1.0-dev.2' || unzip -p release-input/patches-0.1.0-dev.2.mpp META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx 'Version: 0.1.0-dev.2'
+          jq -e '.version=="0.1.0-dev.2" and (.patches | length == 1) and .patches[0].name=="ULives personal HTTPS bridge" and .patches[0].default==false' release-input/patches-list.json
+      - name: Publish new signed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=0.1.0-dev.2
+          NOTES="Signed experimental build for ULives 1.14.6. New signing key because the previous repository/key was deleted. Verify the new signer once in Morphe. Application runtime not yet verified; back up your data and select only ULives personal HTTPS bridge."
+          gh release create "v$VERSION" "release-input/patches-$VERSION.mpp" --target "$GITHUB_SHA" --prerelease --title "Ilyuzor Patches $VERSION (signed experimental)" --notes "$NOTES"
+          cp release-input/patches-list.json patches-list.json
+          cp release-input/morphe-signing.pub morphe-signing.pub
+          PUB=$(tr -d '\n\r' < morphe-signing.pub)
+          jq -n --arg version "$VERSION" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/patches-$VERSION.mpp" --arg created "$(date -u +%Y-%m-%dT%H:%M:%S)" --arg description "$NOTES" --arg pub "$PUB" '{created_at:$created,description:$description,download_url:$url,signature_download_url:"",version:$version,public_key:$pub}' > patches-bundle.json
+          printf '# Changelog\n\n## %s\n\n%s\n' "$VERSION" "$NOTES" > CHANGELOG.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add patches-list.json patches-bundle.json CHANGELOG.md morphe-signing.pub
+          git commit -m "chore: publish signed bundle metadata [skip ci]"
+          git push origin HEAD:main
+          git push origin HEAD:dev
