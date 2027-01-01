@@ -7,7 +7,7 @@ on:
       - 'extensions/**'
       - '.github/workflows/build.yml'
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -35,7 +35,7 @@ jobs:
           cp -a patches/src/main/kotlin/. toolchain/patches/src/main/kotlin/
           cp -a extensions/extension/src/main/java/. toolchain/extensions/extension/src/main/java/
           sed -i 's/group = "app.template"/group = "ilyuzor.patches"/;s/UserXYZ Patches/Ilyuzor Patches/;s/Patches for apps I like/Personal ULives bridge/;s#git@github.com:UserXYZ/morphe-patches.git#https://github.com/Sindrow33/Ilyuzor-Patches#;s/Awesome dev/Ilyuzor/' toolchain/patches/build.gradle.kts
-          sed -i 's/version = 1.0.0/version = 0.1.0-dev.1/' toolchain/gradle.properties
+          sed -i 's/version = 1.0.0/version = 0.1.0-dev.2/' toolchain/gradle.properties
       - name: Build and verify MPP
         working-directory: toolchain
         run: |
@@ -48,34 +48,3 @@ jobs:
             toolchain/patches/build/libs/*.mpp
             toolchain/patches-list.json
           if-no-files-found: error
-      - name: Publish experimental release and generated metadata
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          VERSION=0.1.0-dev.1
-          BUNDLE="toolchain/patches/build/libs/patches-${VERSION}.mpp"
-          LIST=toolchain/patches-list.json
-          test -f "$BUNDLE"
-          jq -e --arg v "$VERSION" '.version == $v and ([.patches[] | select(.name == "ULives personal HTTPS bridge" and .default == false and any(.compatiblePackages[]?; .packageName == "io.ulives.plana"))] | length == 1)' "$LIST"
-          # Do not publish bundles that would enable unrelated patches by default.
-          jq -e '[.patches[] | select(.name != "ULives personal HTTPS bridge" and .default == true)] | length == 0' "$LIST"
-          NOTES="Experimental build for ULives 1.14.6. Compilation checked; not yet tested on a physical phone. Back up your data before patching. Select only ULives personal HTTPS bridge. No changes to Premium."
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            echo "Release already exists; not overwriting it."
-            exit 0
-          fi
-          gh release create "v$VERSION" "$BUNDLE" --target "$GITHUB_SHA" --prerelease --title "Ilyuzor Patches $VERSION (experimental)" --notes "$NOTES"
-          cp "$LIST" patches-list.json
-          jq -n --arg version "$VERSION" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/patches-$VERSION.mpp" --arg created "$(date -u +%Y-%m-%dT%H:%M:%S)" --arg description "$NOTES" '{created_at:$created,description:$description,download_url:$url,signature_download_url:"",version:$version,public_key:""}' > patches-bundle.json
-          printf '# Changelog\n\n## %s\n\n%s\n' "$VERSION" "$NOTES" > CHANGELOG.md
-          cp toolchain/LICENSE LICENSE
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add patches-list.json patches-bundle.json CHANGELOG.md LICENSE
-          git commit -m "chore: publish verified build metadata [skip ci]"
-          git push origin HEAD:main
-          if ! git ls-remote --exit-code --heads origin dev >/dev/null; then
-            git push origin HEAD:dev
-          fi
