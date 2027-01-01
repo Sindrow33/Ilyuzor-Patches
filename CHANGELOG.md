@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.3.3-dev.1
+## 0.3.4-dev.1
 
-Signed experimental update for ULives 1.14.6. Preserves pairing and signing key. Supports achievement list groups, manual checklists, bounded ordered list and achievement batches, and category-filtered read verification. No user financial records are included. Device runtime validation still required.
+Signed experimental update for ULives 1.14.6. Fixes countdown sorting for active timed achievements in ascending and descending order without changing deadlines. Adds sanitized native crash backtraces. Existing pairing preserved; one-time signing-key rotation, verify fingerprint e93f f729 a244 c5f1. User data is not included. Device runtime validation still required.
