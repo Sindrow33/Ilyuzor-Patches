@@ -1,8 +1,8 @@
 {
-  "created_at": "2027-01-01T22:06:35",
-  "description": "Signed experimental stability fix for ULives 1.14.6. All bridge data queries now use the app-native pooled SQLite driver; removes separate Android SQLite opening that correlated with native WAL SIGBUS failures. Preserves countdown sorting, diagnostics, pairing and signing key. Device runtime validation still required.",
-  "download_url": "https://github.com/Sindrow33/Ilyuzor-Patches/releases/download/v0.3.6-dev.1/patches-0.3.6-dev.1.mpp",
+  "created_at": "2027-01-01T23:41:54",
+  "description": "Signed experimental modular update for ULives 1.14.6. Shared foreground connection core and selectable task, achievement, shop, characteristic, appearance, diagnostics and backup modules; separate local avatar preview option. Preserves pairing and signing key; keeps the original package and Premium untouched. Device runtime validation still required.",
+  "download_url": "https://github.com/Sindrow33/Ilyuzor-Patches/releases/download/v0.4.0-dev.1/patches-0.4.0-dev.1.mpp",
   "signature_download_url": "",
-  "version": "0.3.6-dev.1",
+  "version": "0.4.0-dev.1",
   "public_key": "vVKFfHjrg534daVzGzoX5zyx4MzaWHUspWPa1/sWQOU="
 }

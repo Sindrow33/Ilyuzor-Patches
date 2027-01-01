@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.3.6-dev.1
+## 0.4.0-dev.1
 
-Signed experimental stability fix for ULives 1.14.6. All bridge data queries now use the app-native pooled SQLite driver; removes separate Android SQLite opening that correlated with native WAL SIGBUS failures. Preserves countdown sorting, diagnostics, pairing and signing key. Device runtime validation still required.
+Signed experimental modular update for ULives 1.14.6. Shared foreground connection core and selectable task, achievement, shop, characteristic, appearance, diagnostics and backup modules; separate local avatar preview option. Preserves pairing and signing key; keeps the original package and Premium untouched. Device runtime validation still required.
