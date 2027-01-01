@@ -66,8 +66,10 @@ final class NativeUlives {
         if(!c("s4b").isInstance(driver))throw new IllegalStateException("native_sql_driver_unavailable");
         Method columnName=nativeType.getDeclaredMethod("nativeGetColumnName",long.class,int.class);
         columnName.setAccessible(true);
-        Method columnCount=nativeType.getMethod("nativeGetColumnCount",long.class);
-        Method columnType=nativeType.getMethod("nativeGetColumnType",long.class,int.class);
+        Method columnCount=nativeType.getDeclaredMethod("nativeGetColumnCount",long.class);
+        columnCount.setAccessible(true);
+        Method columnType=nativeType.getDeclaredMethod("nativeGetColumnType",long.class,int.class);
+        columnType.setAccessible(true);
         Object mapper=Proxy.newProxyInstance(fn.getClassLoader(),new Class<?>[]{fn},(self,m,values)->{
             if(!"f".equals(m.getName()))return callbackObjectMethod(self,m,values,"Read-only bridge mapper");
             Object cursor=values[0],statement=field(cursor,"a");
