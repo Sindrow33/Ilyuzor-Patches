@@ -1,0 +1,25 @@
+name: Prepare Android inspection tools
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/tooling.yml'
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch and verify JADX 1.5.7
+        run: |
+          curl --fail --location --retry 2 -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip
+          echo '1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3  jadx.zip' | sha256sum --check
+          mkdir chunks
+          split -b 20m jadx.zip chunks/jadx-part-
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jadx-tooling
+          path: chunks/
+          retention-days: 1
+          if-no-files-found: error
