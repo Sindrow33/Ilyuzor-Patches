@@ -195,27 +195,80 @@ final class NativeUlives {
         Object r;
         try{r=repo("uh");}catch(Throwable ex){r=repo("mn");}
         String display=p.optString("display_mode","CARD");
-        if(!"CARD".equals(display)&&!"COUNTDOWN".equals(display))return error("unsupported_achievement_display_mode");
-        long id=n(call(r,"a",ts(long.class,String.class,String.class,String.class,String.class,Long.class,"xe7","vh"),profile,title,description,"🏆",null,group,field(c("xe7"),"q"),field(c("vh"),"COUNTDOWN".equals(display)?"u":"q")));
+        if(!"CARD".equals(display)&&!"COUNTDOWN".equals(display)&&!"CHECKLIST".equals(display))return error("unsupported_achievement_display_mode");
+        long id=n(call(r,"a",ts(long.class,String.class,String.class,String.class,String.class,Long.class,"xe7","vh"),profile,title,description,"🏆",null,group,field(c("xe7"),"q"),field(c("vh"),"COUNTDOWN".equals(display)?"u":"CHECKLIST".equals(display)?"t":"q")));
         if(id<=0||query(ctx,"SELECT id FROM AchievementList WHERE profile_id=? AND id=? AND name=? AND display_mode=?",String.valueOf(profile),String.valueOf(id),title,display).length()!=1)return error("achievement_category_save_not_verified");
         return id(id);
     }
-    private static JSONObject achievementRead(Context ctx,long profile)throws Exception {
+    private static JSONObject achievementRead(Context ctx,long profile,JSONObject payload)throws Exception {
         String pid=String.valueOf(profile);
-        JSONArray records=query(ctx,"SELECT a.id,a.name AS title,a.description,a.list_id,a.is_custom,a.is_hidden,a.icon,a.cycle_type,a.is_auto_unlock,a.needs_reflection,p.current_value,p.is_unlocked,p.is_claimed,p.target_at FROM Achievement a LEFT JOIN AchievementProgress p ON p.achievement_id=a.id AND p.profile_id=a.profile_id WHERE a.profile_id=? ORDER BY a.id DESC LIMIT 100",pid);
+        String sql="SELECT a.id,a.name AS title,a.description,a.list_id,a.is_custom,a.is_hidden,a.icon,a.cycle_type,a.is_auto_unlock,a.needs_reflection,p.current_value,p.is_unlocked,p.is_claimed,p.target_at FROM Achievement a LEFT JOIN AchievementProgress p ON p.achievement_id=a.id AND p.profile_id=a.profile_id WHERE a.profile_id=?";
+        JSONArray records;
+        Long listId=payload.has("list_id")?parseId(payload,"list_id"):null;
+        if(listId==null)records=query(ctx,sql+" ORDER BY a.id DESC LIMIT 100",pid);
+        else records=query(ctx,sql+" AND a.list_id=? ORDER BY a.id DESC LIMIT 100",pid,String.valueOf(listId));
         JSONObject out=new JSONObject().put("achievements",records)
-            .put("categories",query(ctx,"SELECT id,name AS title,group_id,display_mode FROM AchievementList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",pid));
+            .put("categories",query(ctx,"SELECT id,name AS title,group_id,display_mode FROM AchievementList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",pid))
+            .put("groups",query(ctx,"SELECT id,title FROM AchievementListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",pid));
         try{
             Object r=repo("ys");
             JSONArray nativeIds=new JSONArray(), categories=out.getJSONArray("categories");
             for(int i=0;i<categories.length()&&nativeIds.length()<100;i++){
                 long lid=categories.getJSONObject(i).getLong("id");
+                if(listId!=null&&listId.longValue()!=lid)continue;
                 List<?> nativeRecords=(List<?>)call(r,"p",ts(long.class,long.class),profile,lid);
                 for(Object entry:nativeRecords){if(nativeIds.length()>=100)break;nativeIds.put(n(field(entry,"a")));}
             }
             out.put("native_list_ids",nativeIds);
         }catch(Throwable failure){out.put("native_list_error",failure.getClass().getSimpleName());}
         return out;
+    }
+    private static JSONObject achievementCategoryBatch(Context ctx,long profile,JSONObject p)throws Exception{
+        long group=parseId(p,"group_id");JSONArray specs=p.getJSONArray("entries"), result=new JSONArray();
+        if(specs.length()<1||specs.length()>15)return error("invalid_list_batch_size");
+        if(query(ctx,"SELECT id FROM AchievementListGroup WHERE id=? AND profile_id=?",String.valueOf(group),String.valueOf(profile)).length()!=1)return error("achievement_group_not_found");
+        for(int i=0;i<specs.length();i++){
+            if(NativeUlives.profile()!=profile)return error("profile_changed").put("created",result);
+            JSONObject spec=specs.getJSONObject(i);String title=text(spec,"title",null,200), mode=spec.optString("display_mode","CARD");
+            if(title==null||!("CARD".equals(mode)||"CHECKLIST".equals(mode)||"COUNTDOWN".equals(mode)))return error("invalid_category").put("created",result);
+            String desc=text(spec,"description",null,2000);
+            JSONArray existing=query(ctx,"SELECT id,description,display_mode FROM AchievementList WHERE profile_id=? AND group_id=? AND name=?",String.valueOf(profile),String.valueOf(group),title);
+            JSONObject item;
+            if(existing.length()==1){
+                JSONObject e=existing.getJSONObject(0);
+                if(!mode.equals(e.getString("display_mode"))||!java.util.Objects.equals(desc,nullable(e,"description")))return error("existing_category_conflict").put("created",result).put("index",i);
+                item=id(e.getLong("id")).put("existing",true);
+            }else if(existing.length()>1)return error("ambiguous_category").put("created",result).put("index",i);
+            else {spec.put("group_id",String.valueOf(group));item=achievementCategoryCreate(ctx,profile,spec);if(item.has("error"))return error("category_batch_partial").put("index",i).put("created",result).put("detail",item);}
+            result.put(item.put("title",title));
+        }
+        return new JSONObject().put("created",result);
+    }
+    private static JSONObject achievementCreateBatch(Context ctx,long profile,JSONObject p,String requestId)throws Exception{
+        long lid=parseId(p,"list_id");JSONArray specs=p.getJSONArray("entries"),result=new JSONArray();
+        if(specs.length()<1||specs.length()>15)return error("invalid_achievement_batch_size");
+        JSONArray category=query(ctx,"SELECT display_mode FROM AchievementList WHERE profile_id=? AND id=?",String.valueOf(profile),String.valueOf(lid));
+        if(category.length()!=1||"COUNTDOWN".equals(category.getJSONObject(0).getString("display_mode")))return error("batch_requires_manual_achievement_list");
+        for(int i=0;i<specs.length();i++){
+            if(NativeUlives.profile()!=profile)return error("profile_changed").put("created",result);
+            JSONObject spec=specs.getJSONObject(i);String title=text(spec,"title",null,200),desc=text(spec,"description",null,2000);
+            if(title==null)return error("invalid_achievement").put("created",result);
+            JSONArray existing=query(ctx,"SELECT id,description FROM Achievement WHERE profile_id=? AND list_id=? AND name=?",String.valueOf(profile),String.valueOf(lid),title);
+            JSONObject item;
+            if(existing.length()==1){
+                JSONObject e=existing.getJSONObject(0);
+                if(!java.util.Objects.equals(desc,nullable(e,"description")))return error("existing_achievement_conflict").put("created",result).put("index",i);
+                item=id(e.getLong("id")).put("existing",true);
+            }else if(existing.length()>1)return error("ambiguous_achievement").put("created",result).put("index",i);
+            else {
+                JSONObject one=new JSONObject().put("list_id",String.valueOf(lid)).put("title",title);
+                if(desc!=null)one.put("description",desc);
+                item=execute(ctx,profile,"achievements.create",one,requestId);
+                if(item.has("error"))return error("achievement_batch_partial").put("index",i).put("created",result).put("detail",item);
+            }
+            result.put(item.put("title",title));
+        }
+        return new JSONObject().put("created",result);
     }
     private static boolean nativeAchievementVisible(long profile,long id,long lid)throws Exception{
         List<?> nativeRecords=(List<?>)call(repo("ys"),"p",ts(long.class,long.class),profile,lid);
@@ -329,15 +382,15 @@ final class NativeUlives {
     }
     private static JSONObject groupCreate(Context ctx,long profile,JSONObject p)throws Exception {
         String kind=p.getString("kind"),table,queryField,method,name;
-        switch(kind){case "task":table="TaskListGroup";queryField="O";method="H0";name="title";break;case "shop":table="ItemListGroup";queryField="F";method="y0";name="name";break;case "attribute":table="AttributeGroup";queryField="w";method="F0";name="name";break;default:return error("unsupported_group_kind");}
+        switch(kind){case "task":table="TaskListGroup";queryField="O";method="H0";name="title";break;case "shop":table="ItemListGroup";queryField="F";method="y0";name="name";break;case "attribute":table="AttributeGroup";queryField="w";method="F0";name="name";break;case "achievement":table="AchievementListGroup";queryField="u";method="B0";name="title";break;default:return error("unsupported_group_kind");}
         String pid=String.valueOf(profile),title=text(p,"title",null,200),desc=text(p,"description",null,2000);
-        if(title==null||("task".equals(kind)&&p.has("description")))return error("invalid_group_fields");
+        if(title==null||(("task".equals(kind)||"achievement".equals(kind))&&p.has("description")))return error("invalid_group_fields");
         if(query(ctx,"SELECT id FROM "+table+" WHERE profile_id=? AND "+name+"=?",pid,title).length()!=0)return error("group_already_exists");
         long order=query(ctx,"SELECT COALESCE(MAX(order_index),0) AS max_order FROM "+table+" WHERE profile_id=?",pid).getJSONObject(0).getLong("max_order")+1000;
         Object db=call(repo("hf1"),"g",ts()),q=field(field(db,"q"),queryField),now=call(c("t1g"),"n",ts());
         Object callback=Proxy.newProxyInstance(c("t55").getClassLoader(),new Class<?>[]{c("t55")},(o,m,args)->{
             if("f".equals(m.getName())){
-                if(kind.equals("task"))call(q,method,ts(long.class,long.class,"ng7","ng7",String.class),profile,order,now,now,title);
+                if(kind.equals("task")||kind.equals("achievement"))call(q,method,ts(long.class,long.class,"ng7","ng7",String.class),profile,order,now,now,title);
                 else call(q,method,ts(long.class,long.class,"ng7","ng7",String.class,String.class),profile,order,now,now,title,desc);
                 return field(c("bsd"),"a");
             }
@@ -500,6 +553,8 @@ final class NativeUlives {
             case "categories.task_create": return categoryCreate(ctx,profile,p,false);
             case "categories.shop_create": return categoryCreate(ctx,profile,p,true);
             case "categories.achievement_create": return achievementCategoryCreate(ctx,profile,p);
+            case "categories.achievement_create_batch": return achievementCategoryBatch(ctx,profile,p);
+            case "achievements.create_batch": return achievementCreateBatch(ctx,profile,p,requestId);
             case "attributes.list": {
                 JSONArray models=query(ctx,"SELECT id,name AS title,is_default,model_kind,prevent_negative_experience,per_level_gradients_json AS internal_config FROM LevelModel WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId);
                 for(int i=0;i<models.length();i++){JSONObject model=models.getJSONObject(i);String nativeConfig=nullable(model,"internal_config");model.remove("internal_config");if(model.optInt("model_kind")==1){try{Object bounds=call(c("kw8"),"c",ts(String.class),nativeConfig);model.put("minimum",n(field(bounds,"a"))).put("maximum",n(field(bounds,"b")));}catch(Throwable ignored){}}}
@@ -527,7 +582,7 @@ final class NativeUlives {
                 }
                 return new JSONObject().put("tasks",taskRows);
             case "achievements.list":
-                return achievementRead(ctx,profile);
+                return achievementRead(ctx,profile,p);
             case "shop.list":
                 return new JSONObject().put("items",query(ctx,"SELECT id,name AS title,description,list_id FROM Item WHERE profile_id=? ORDER BY id DESC LIMIT 100",profileId))
                   .put("offers",query(ctx,"SELECT a.id,a.name AS title,a.description, i.item_id AS cost_item_id,i.quantity AS price,o.item_id AS reward_item_id FROM AcquisitionPath a LEFT JOIN InputGroupItem i ON a.input_group_id=i.group_id LEFT JOIN OutputGroup g ON g.acquisition_path_id=a.id LEFT JOIN PathOutput o ON o.output_group_id=g.id WHERE a.profile_id=? AND a.path_type='SHOP' ORDER BY a.id DESC LIMIT 100",profileId));
