@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.3.2-dev.1
+## 0.3.3-dev.1
 
-Signed experimental update for ULives 1.14.6. Preserves pairing and signing key. Supports native COUNTDOWN achievement categories and target dates; verifies category lists using the appropriate native query. Temporary diagnostics retained. Device runtime validation still required.
+Signed experimental update for ULives 1.14.6. Preserves pairing and signing key. Supports achievement list groups, manual checklists, bounded ordered list and achievement batches, and category-filtered read verification. No user financial records are included. Device runtime validation still required.
