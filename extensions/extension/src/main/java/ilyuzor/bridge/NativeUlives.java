@@ -573,6 +573,7 @@ final class NativeUlives {
     static JSONObject execute(Context ctx,long profile,String op,JSONObject p,String requestId)throws Exception{
         if(profile!=profile())return error("active_profile_changed");
         if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
+        if(!ModuleCapabilities.allows(op,p))return error("module_not_installed_or_unsupported_operation");
         if(p.optLong("points",0)!=0||p.has("due_date"))return error("rewards_and_scheduling_not_supported_in_beta");
         String profileId=String.valueOf(profile);
         switch(op){
@@ -587,13 +588,19 @@ final class NativeUlives {
             case "entities.delete_preview": return deletionPreview(ctx,profile,p.getString("kind"),parseId(p,"id"));
             case "entities.delete": return deleteEntity(ctx,profile,p);
             case "groups.create": return groupCreate(ctx,profile,p);
-            case "categories.list":
-                return new JSONObject().put("tasks",query(ctx,"SELECT id,title,group_id FROM TaskList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
-                  .put("shop",query(ctx,"SELECT id,name AS title,description,group_id FROM ItemList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
-                  .put("task_groups",query(ctx,"SELECT id,title FROM TaskListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
-                  .put("shop_groups",query(ctx,"SELECT id,name AS title,description FROM ItemListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
-                  .put("achievements",query(ctx,"SELECT id,name AS title,description,group_id,display_mode FROM AchievementList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
-                  .put("achievement_groups",query(ctx,"SELECT id,title FROM AchievementListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId));
+            case "categories.list": {
+                JSONObject categories=new JSONObject();
+                if(ModuleCapabilities.hasTasks())categories
+                   .put("tasks",query(ctx,"SELECT id,title,group_id FROM TaskList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
+                   .put("task_groups",query(ctx,"SELECT id,title FROM TaskListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId));
+                if(ModuleCapabilities.hasShop())categories
+                   .put("shop",query(ctx,"SELECT id,name AS title,description,group_id FROM ItemList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
+                   .put("shop_groups",query(ctx,"SELECT id,name AS title,description FROM ItemListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId));
+                if(ModuleCapabilities.hasAchievements())categories
+                   .put("achievements",query(ctx,"SELECT id,name AS title,description,group_id,display_mode FROM AchievementList WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
+                   .put("achievement_groups",query(ctx,"SELECT id,title FROM AchievementListGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId));
+                return categories;
+            }
             case "categories.task_create": return categoryCreate(ctx,profile,p,false);
             case "categories.shop_create": return categoryCreate(ctx,profile,p,true);
             case "categories.achievement_create": return achievementCategoryCreate(ctx,profile,p);

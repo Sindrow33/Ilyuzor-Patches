@@ -8,26 +8,57 @@ import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.patch
 
-val ulivesBridgePatch = patch(
-    name = "ULives personal HTTPS bridge",
-    description = "Opt-in foreground bridge for your own ULives data. Does not alter Premium.",
+private val ulivesCompatibility = Compatibility(
+    name = "ULives",
+    packageName = "io.ulives.plana",
+    targets = listOf(AppTarget(version = "1.14.6", minSdk = 32))
+)
+
+private const val CAPABILITIES = "Lilyuzor/bridge/ModuleCapabilities;"
+
+/** The only patch embedding the extension and hooking the activity. */
+val ulivesConnectionCorePatch = patch(
+    name = "ULives connection core",
+    description = "Opt-in foreground HTTPS connection and unchanged encrypted pairing. Select individual modules for access.",
     default = false
 ) {
-    compatibleWith(Compatibility(
-        name = "ULives",
-        packageName = "io.ulives.plana",
-        targets = listOf(AppTarget(version = "1.14.6", minSdk = 32))
-    ))
+    compatibleWith(ulivesCompatibility)
     extendWith("extensions/extension.mpe")
     execute {
-        val resume = Fingerprint(
+        Fingerprint(
             definingClass = "Lio/ulives/plana/MainActivity;",
-            name = "onResume",
-            returnType = "V",
-            parameters = emptyList()
-        )
-        resume.method.addInstruction(0, "invoke-static {p0}, Lilyuzor/bridge/Bridge;->onResume(Landroid/app/Activity;)V")
-        // Keep all ordinary sorts unchanged; use countdown deadline only in a homogeneous countdown list.
+            name = "onResume", returnType = "V", parameters = emptyList()
+        ).method.addInstruction(0, "invoke-static {p0}, Lilyuzor/bridge/Bridge;->onResume(Landroid/app/Activity;)V")
+    }
+}
+
+// Dependencies are the pinned template's dependsOn(Patch...) API. Optional
+// patches fingerprint the extension installation point after core insertion.
+// Marker order is irrelevant; all run before Bridge reads module flags.
+val ulivesTasksPatch = patch(
+    name = "ULives tasks",
+    description = "Tasks, subtasks, reflections, configured rewards and task categories.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->tasks()V")
+    }
+}
+
+val ulivesAchievementsPatch = patch(
+    name = "ULives achievements",
+    description = "Achievements, categories and configured rewards; preserves countdown deadline sorting.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->achievements()V")
+        // Retain original 0.3.6 countdown ordering hook exactly once.
         val sort = Fingerprint(
             definingClass = "Ld5g;", name = "j", returnType = "Ljava/util/List;",
             parameters = listOf("Ljava/util/List;", "Lau;", "Z", "Z")
@@ -38,10 +69,93 @@ val ulivesBridgePatch = patch(
             if-eqz t0, :original_sort
             return-object t0
         """.trimIndent(), ExternalLabel("original_sort", 0))
-        // Observe only the app's backup controller and native feedback; no cloud credential access.
+    }
+}
+
+val ulivesShopPatch = patch(
+    name = "ULives shop",
+    description = "Reward shop, inventory and shop categories.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->shop()V")
+    }
+}
+
+val ulivesAttributesPatch = patch(
+    name = "ULives characteristics",
+    description = "Characteristics and attribute groups.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->attributes()V")
+    }
+}
+
+val ulivesDiagnosticsPatch = patch(
+    name = "ULives diagnostics",
+    description = "Opt-in bounded connection and crash diagnostics. No credentials or personal content in connection journal.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->diagnostics()V")
+    }
+}
+
+val ulivesAppearancePatch = patch(
+    name = "ULives appearance",
+    description = "Task and characteristic image tools; requires corresponding entity module for each operation.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->appearance()V")
+    }
+}
+
+val ulivesBackupPatch = patch(
+    name = "ULives backups",
+    description = "Authorized native Google Drive data/media backup actions; no restore or credential access.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->backup()V")
         Fingerprint(definingClass = "Lh12;", name = "b", returnType = "Lbu3;", parameters = emptyList())
             .method.addInstruction(0, "invoke-static {p0}, Lilyuzor/bridge/NativeBackup;->capture(Ljava/lang/Object;)V")
         Fingerprint(definingClass = "Le02;", name = "e", returnType = "V", parameters = listOf("Ltz1;"))
             .method.addInstruction(0, "invoke-static {p0, p1}, Lilyuzor/bridge/NativeBackup;->feedback(Ljava/lang/Object;Ljava/lang/Object;)V")
     }
+}
+
+/** Compatibility with saved 0.3.6 selection; no extension or hooks here. */
+val ulivesBridgePatch = patch(
+    name = "ULives personal HTTPS bridge",
+    description = "Legacy convenience preset: enables core and all former 0.3.6 modules. Deselect to choose individual modules.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(
+        ulivesConnectionCorePatch,
+        ulivesTasksPatch,
+        ulivesAchievementsPatch,
+        ulivesShopPatch,
+        ulivesAttributesPatch,
+        ulivesDiagnosticsPatch,
+        ulivesAppearancePatch,
+        ulivesBackupPatch
+    )
 }

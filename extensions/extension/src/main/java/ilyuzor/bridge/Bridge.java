@@ -1,6 +1,10 @@
 package ilyuzor.bridge;
 
 import android.app.Activity;
+import android.app.Application;
+import android.os.Bundle;
+import android.os.SystemClock;
+import java.util.concurrent.ScheduledFuture;
 import android.app.Dialog;
 import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
@@ -53,6 +57,61 @@ public final class Bridge {
     private static volatile boolean showing;
     private static volatile String status = "Not connected";
     private static volatile boolean paused;
+    private static volatile boolean resumed;
+    private static volatile Config capabilitiesAcceptedFor;
+    private static boolean lifecycleRegistered;
+    private static final Object POLL_LOCK=new Object();
+    private static ScheduledFuture<?> nextPoll;
+    private static long pollGeneration;
+    private static final PollCadence cadence=new PollCadence();
+    // Outcomes are policy inputs, not command outcomes. A command may fail without losing network.
+    private static final int NO_NETWORK=0, QUIET=1, COMMAND=2, INACTIVE=3;
+
+    private static void stopPolling(){
+        synchronized(POLL_LOCK){
+            ++pollGeneration;
+            if(nextPoll!=null)nextPoll.cancel(false);
+            nextPoll=null;
+        }
+    }
+    private static void restartPolling(Context c){
+        synchronized(POLL_LOCK){
+            ++pollGeneration;
+            if(nextPoll!=null)nextPoll.cancel(false);
+            nextPoll=null;
+            cadence.reset();
+            scheduleLocked(c,pollGeneration,2);
+        }
+    }
+    private static void scheduleLocked(Context c,long generation,long delay){
+        if(!resumed||paused||config==null||generation!=pollGeneration)return;
+        nextPoll=WORK.schedule(()->{
+            synchronized(POLL_LOCK){if(generation!=pollGeneration)return;nextPoll=null;}
+            int outcome=poll(c);
+            synchronized(POLL_LOCK){
+                if(generation!=pollGeneration||!resumed||paused||config==null)return;
+                long next=outcome==INACTIVE?15:cadence.after(outcome!=NO_NETWORK,outcome==COMMAND);
+                scheduleLocked(c,generation,next);
+            }
+        },delay,TimeUnit.SECONDS);
+    }
+    private static void registerLifecycle(Activity a) {
+        if(lifecycleRegistered)return;
+        a.getApplication().registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks(){
+            public void onActivityCreated(Activity a,Bundle b){}
+            public void onActivityStarted(Activity a){}
+            public void onActivityResumed(Activity a){}
+            public void onActivityPaused(Activity a){
+                if(activity.get()==a){resumed=false;stopPolling();ConnectionJournal.activity(false);}
+            }
+            public void onActivityStopped(Activity a){}
+            public void onActivitySaveInstanceState(Activity a,Bundle b){}
+            public void onActivityDestroyed(Activity a){
+                if(activity.get()==a){resumed=false;stopPolling();ConnectionJournal.activity(false);}
+            }
+        });
+        lifecycleRegistered=true;
+    }
 
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("ilyuzor_ulives_bridge", Context.MODE_PRIVATE);
@@ -91,15 +150,20 @@ public final class Bridge {
 
     public static void onResume(Activity a) {
         try {
+            ModuleCapabilities.install();
+            if(ModuleCapabilities.hasDiagnostics())ConnectionJournal.enable(a);
             activity=new WeakReference<>(a);
             Context c=a.getApplicationContext();
+            registerLifecycle(a);
+            resumed=true;
+            ConnectionJournal.activity(true);
             if(!started){
                 started=true;
                 String stored=prefs(c).getString("connection",null);
                 if(stored!=null){try{JSONObject j=new JSONObject(decrypt(stored));config=new Config(j,j.getLong("profile"));}catch(Exception ignored){config=null;status="Pair again";}}
-                try{Diagnostics.init(c);}catch(Throwable ignored){}
-                WORK.scheduleWithFixedDelay(()->poll(c),2,12,TimeUnit.SECONDS);
+
             }
+            restartPolling(c);
             installShortcut(a);
             boolean opened=ACTION.equals(a.getIntent().getAction());
             if(opened) a.getIntent().setAction(Intent.ACTION_MAIN);
@@ -141,7 +205,7 @@ public final class Bridge {
         LinearLayout.LayoutParams buttonParams=new LinearLayout.LayoutParams(-1,dp(a,48));buttonParams.topMargin=dp(a,16);body.addView(save,buttonParams);
         LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.END);actions.setOrientation(LinearLayout.HORIZONTAL);
         Button later=button(a,"Закрыть",accent,bg);actions.addView(later,new LinearLayout.LayoutParams(0,dp(a,44),1));later.setOnClickListener(v->d.dismiss());
-        if(config!=null){Button disconnect=button(a,"Отключить",muted,bg);actions.addView(disconnect,new LinearLayout.LayoutParams(0,dp(a,44),1));disconnect.setOnClickListener(v->{paused=true;config=null;prefs(a).edit().remove("connection").apply();status="Disconnected";d.dismiss();});}
+        if(config!=null){Button disconnect=button(a,"Отключить",muted,bg);actions.addView(disconnect,new LinearLayout.LayoutParams(0,dp(a,44),1));disconnect.setOnClickListener(v->{paused=true;config=null;prefs(a).edit().remove("connection").apply();status="Disconnected";capabilitiesAcceptedFor=null;stopPolling();ConnectionJournal.disconnected();d.dismiss();});}
         body.addView(actions);android.widget.ScrollView scroll=new android.widget.ScrollView(a);scroll.setFillViewport(false);scroll.addView(body);d.setContentView(scroll);
         d.setOnDismissListener(x->showing=false);d.show();Window window=d.getWindow();if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.setLayout(Math.min(a.getResources().getDisplayMetrics().widthPixels-dp(a,32),dp(a,440)),WindowManager.LayoutParams.WRAP_CONTENT);window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}
         save.setOnClickListener(v->{
@@ -151,26 +215,37 @@ public final class Bridge {
                 try {
                     long profile=NativeUlives.profile();JSONObject j=new JSONObject(value);j.put("profile",profile);Config next=new Config(j,profile);
                     if(!prefs(a).edit().putString("connection",encrypt(j.toString())).commit())throw new IllegalStateException("connection not saved");
-                    config=next;paused=false;status="Connected • awaiting verification";
+                    config=next;capabilitiesAcceptedFor=null;paused=false;status="Connected • awaiting verification";ConnectionJournal.pairing(true);restartPolling(a.getApplicationContext());
                     MAIN.post(()->{d.dismiss();Toast.makeText(a,"Лотос подключается к твоему профилю",Toast.LENGTH_SHORT).show();});
-                }catch(Throwable ex){paused=false;status="Connection not saved";MAIN.post(()->{info.setText("Не удалось подключиться. Проверь код и выбранный профиль.");save.setEnabled(true);});}
+                }catch(Throwable ex){paused=false;status="Connection not saved";ConnectionJournal.pairing(false);restartPolling(a.getApplicationContext());MAIN.post(()->{info.setText("Не удалось подключиться. Проверь код и выбранный профиль.");save.setEnabled(true);});}
             });
         });
     }
     private static boolean foreground() {
-        Activity a=activity.get();return a!=null&&!a.isFinishing()&&!a.isDestroyed()&&a.hasWindowFocus();
+        Activity a=activity.get();return resumed&&a!=null&&!a.isFinishing()&&!a.isDestroyed()&&a.hasWindowFocus();
     }
-    private static void poll(Context c) {
+    private static int poll(Context c) {
         Config conf=config;
-        if(conf==null||paused||!foreground())return;
+        if(conf==null||paused||!foreground()){ConnectionJournal.activity(false);return INACTIVE;}
+        boolean attempted=false;
         try{
-            boolean ready=NativeUlives.profile()==conf.profile && NativeUlives.ready();
-            JSONObject heartbeat=new JSONObject().put("version","0.3.6-beta").put("ready",ready?1:0);
+            ConnectionJournal.activity(true);
+            boolean profileMatches=NativeUlives.profile()==conf.profile;
+            boolean ready=profileMatches && NativeUlives.ready();
+            ConnectionJournal.readiness(profileMatches,ready);
+            JSONObject heartbeat=new JSONObject().put("version","0.4.0-beta").put("ready",ready?1:0);
+            if(capabilitiesAcceptedFor==conf)heartbeat.put("capabilities_version",1).put("capabilities",ModuleCapabilities.metadata());
+            ConnectionJournal.attempt();attempted=true;
             JSONObject response=post(conf,"/device/poll",heartbeat);
+            ConnectionJournal.pollSuccess();attempted=false;
+            // Old server never sends this flag; continue sending exactly the old heartbeat shape.
+            if(config==conf)capabilitiesAcceptedFor=response.optBoolean("accepts_capabilities",false)?conf:null;
             status=ready?"Online":"Profile or app not ready";
-            JSONObject command=response.optJSONObject("command");if(command==null)return;
+            JSONObject command=response.optJSONObject("command");if(command==null)return QUIET;
             String id=command.getString("id"),nonce=command.getString("claim_nonce");
-            if(!id.matches("[0-9a-f-]{36}")||!nonce.matches("[a-f0-9]{64}"))return;
+            if(!id.matches("[0-9a-f-]{36}")||!nonce.matches("[a-f0-9]{64}"))return QUIET;
+            long commandStart=SystemClock.elapsedRealtime();
+            ConnectionJournal.commandReceived(command.optLong("queue_wait_ms",-1));
             JSONObject result;
             String state="failed";
             // Mark before mutating; do not silently repeat an uncertain native write.
@@ -187,15 +262,22 @@ public final class Bridge {
                 try{Diagnostics.started(op,id);}catch(Throwable ignored){}
                 Throwable failure=null;
                 try{
-                    result="diagnostics.list".equals(op)?Diagnostics.read(c):NativeUlives.execute(c,conf.profile,op,command.getJSONObject("payload"),id);
+                    JSONObject payload=command.getJSONObject("payload");
+                    if(!ModuleCapabilities.allows(op,payload)) result=new JSONObject().put("error","module_not_installed_or_unsupported_operation");
+                    else if("diagnostics.connection".equals(op))result=ConnectionJournal.read(c);
+                    else if("diagnostics.list".equals(op))result=ConnectionJournal.isEnabled()?Diagnostics.read(c):new JSONObject().put("error","diagnostics_module_not_installed");
+                    else result=NativeUlives.execute(c,conf.profile,op,payload,id);
                     if(!result.has("error"))state="succeeded";
                 }catch(Throwable e){failure=e;result=new JSONObject().put("error","native_operation_failed_or_uncertain");}
                 try{Diagnostics.finished(op,id,"succeeded".equals(state),failure,result.optString("error",null));}catch(Throwable ignored){}
             }
+            ConnectionJournal.commandCompleted(SystemClock.elapsedRealtime()-commandStart,"succeeded".equals(state));
             JSONObject reply=new JSONObject().put("id",id).put("claim_nonce",nonce).put("status",state).put("result",result);
-            try{post(conf,"/device/result",reply);}catch(Exception e){status="Result uncertain; no automatic replay";return;}
-            status="Last operation: "+state;
-        }catch(Throwable ignored){status="Connection unavailable";}
+            long resultStart=SystemClock.elapsedRealtime();
+            try{post(conf,"/device/result",reply);ConnectionJournal.resultDelivery(true,SystemClock.elapsedRealtime()-resultStart,null);}
+            catch(Exception e){ConnectionJournal.resultDelivery(false,SystemClock.elapsedRealtime()-resultStart,e);status="Result uncertain; no automatic replay";return NO_NETWORK;}
+            status="Last operation: "+state;return COMMAND;
+        }catch(Throwable error){if(attempted)ConnectionJournal.pollFailure(error);status="Connection unavailable";return NO_NETWORK;}
     }
     private static JSONObject post(Config c,String path,JSONObject request) throws Exception {
         HttpsURLConnection conn=(HttpsURLConnection)new URL(c.origin+path).openConnection();
@@ -205,9 +287,9 @@ public final class Bridge {
         conn.setRequestProperty("OAI-Sites-Authorization","Bearer "+c.service);
         conn.setDoOutput(true);try(java.io.OutputStream out=conn.getOutputStream()){out.write(request.toString().getBytes(StandardCharsets.UTF_8));}
         try{
-            if(conn.getResponseCode()!=200)throw new IllegalStateException("HTTP error");
+            int http=conn.getResponseCode();if(http!=200)throw ConnectionJournal.NetworkFault.http(http);
             ByteArrayOutputStream buffer=new ByteArrayOutputStream();
-            try(InputStream in=conn.getInputStream()){byte[] chunk=new byte[4096];int n;while((n=in.read(chunk))!=-1){if(buffer.size()+n>65536)throw new IllegalStateException("oversize");buffer.write(chunk,0,n);}}
+            try(InputStream in=conn.getInputStream()){byte[] chunk=new byte[4096];int n;while((n=in.read(chunk))!=-1){if(buffer.size()+n>65536)throw ConnectionJournal.NetworkFault.oversize();buffer.write(chunk,0,n);}}
             return new JSONObject(new String(buffer.toByteArray(),StandardCharsets.UTF_8));
         }finally{conn.disconnect();}
     }

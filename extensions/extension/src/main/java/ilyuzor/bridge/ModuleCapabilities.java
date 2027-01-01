@@ -1,0 +1,65 @@
+package ilyuzor.bridge;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Runtime allowlist derived only from installed Morphe hooks, never remote request flags. */
+public final class ModuleCapabilities {
+    private static volatile boolean diagnostics,shop,tasks,achievements,attributes,appearance,backup;
+    private ModuleCapabilities() {}
+    /**
+     * Dedicated bytecode installation point. Optional patches inject marker calls into this body.
+     * Always invoked before Bridge starts; contains no runtime input or configuration.
+     */
+    public static void install(){}
+    public static void diagnostics(){diagnostics=true;}
+    public static void shop(){shop=true;}
+    public static void tasks(){tasks=true;}
+    public static void achievements(){achievements=true;}
+    public static void attributes(){attributes=true;}
+    public static void appearance(){appearance=true;}
+    public static void backup(){backup=true;}
+    public static boolean hasDiagnostics(){return diagnostics;}
+    public static boolean hasTasks(){return tasks;}
+    public static boolean hasAchievements(){return achievements;}
+    public static boolean hasShop(){return shop;}
+    public static JSONArray metadata(){
+        JSONArray a=new JSONArray().put("core");
+        if(diagnostics)a.put("diagnostics");if(shop)a.put("shop");
+        if(tasks)a.put("tasks");if(achievements)a.put("achievements");if(attributes)a.put("attributes");
+        if(appearance)a.put("appearance");if(backup)a.put("backup");
+        return a;
+    }
+    private static boolean kind(String k){
+        switch(k){
+            case "task":return tasks;
+            case "achievement":return achievements;
+            case "item":case "shop":return shop;
+            case "attribute":return attributes;
+            default:return false;
+        }
+    }
+    public static boolean allows(String op,JSONObject p){
+        if(op==null)return false;
+        switch(op){
+            case "diagnostics.list":case "diagnostics.connection":return diagnostics;
+            case "backup.ready":case "backup.status":case "backup.start":case "backup.media_start":return backup;
+            case "images.list":case "images.preview":case "images.attach":return appearance&&p!=null&&(("task".equals(p.optString("kind",""))&&tasks)||("attribute".equals(p.optString("kind",""))&&attributes));
+            case "entities.delete_preview":case "entities.delete":case "groups.create":return p!=null&&kind(p.optString("kind",""));
+            // Native dispatch queries only the selected sections.
+            case "categories.list":return tasks||shop||achievements;
+            case "categories.task_create":
+            case "tasks.list":case "tasks.create":case "tasks.update":case "tasks.complete":
+            case "subtasks.list":case "subtasks.complete":case "moods.list":case "tasks.reflect":
+            case "tasks.rewards_list":case "tasks.rewards_set":return tasks;
+            case "categories.achievement_create":case "categories.achievement_create_batch":
+            case "achievements.list":case "achievements.create":case "achievements.create_batch":
+            case "achievements.update":case "achievements.complete":case "achievements.rewards_list":
+            case "achievements.rewards_set":return achievements;
+            case "categories.shop_create":case "inventory.adjust":case "inventory.list":
+            case "shop.price":case "shop.list":case "shop.create":case "shop.update":return shop;
+            case "attributes.list":case "attributes.create":case "attributes.update":return attributes;
+            default:return false;
+        }
+    }
+}
