@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.3.4-dev.1
+## 0.3.5-dev.1
 
-Signed experimental update for ULives 1.14.6. Fixes countdown sorting for active timed achievements in ascending and descending order without changing deadlines. Adds sanitized native crash backtraces. Existing pairing preserved; one-time signing-key rotation, verify fingerprint e93f f729 a244 c5f1. User data is not included. Device runtime validation still required.
+Signed experimental stability fix for ULives 1.14.6. All bridge data queries now use the app-native pooled SQLite driver; removes separate Android SQLite opening that correlated with native WAL SIGBUS failures. Preserves countdown sorting, diagnostics, pairing and signing key. Device runtime validation still required.
