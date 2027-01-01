@@ -19,7 +19,25 @@ jobs:
           split -b 20m jadx.zip chunks/jadx-part-
       - uses: actions/upload-artifact@v4
         with:
-          name: jadx-tooling
-          path: chunks/
+          name: jadx-aa
+          path: chunks/jadx-part-aa
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jadx-ab
+          path: chunks/jadx-part-ab
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jadx-ac
+          path: chunks/jadx-part-ac
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jadx-ad
+          path: chunks/jadx-part-ad
           retention-days: 1
           if-no-files-found: error
