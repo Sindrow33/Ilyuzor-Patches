@@ -97,6 +97,7 @@ public final class Bridge {
                 started=true;
                 String stored=prefs(c).getString("connection",null);
                 if(stored!=null){try{JSONObject j=new JSONObject(decrypt(stored));config=new Config(j,j.getLong("profile"));}catch(Exception ignored){config=null;status="Pair again";}}
+                try{Diagnostics.init(c);}catch(Throwable ignored){}
                 WORK.scheduleWithFixedDelay(()->poll(c),2,12,TimeUnit.SECONDS);
             }
             installShortcut(a);
@@ -164,7 +165,7 @@ public final class Bridge {
         if(conf==null||paused||!foreground())return;
         try{
             boolean ready=NativeUlives.profile()==conf.profile && NativeUlives.ready();
-            JSONObject heartbeat=new JSONObject().put("version","0.3.0-beta").put("ready",ready?1:0);
+            JSONObject heartbeat=new JSONObject().put("version","0.3.1-beta").put("ready",ready?1:0);
             JSONObject response=post(conf,"/device/poll",heartbeat);
             status=ready?"Online":"Profile or app not ready";
             JSONObject command=response.optJSONObject("command");if(command==null)return;
@@ -180,10 +181,14 @@ public final class Bridge {
                 result=new JSONObject().put("error","profile_or_connection_changed");
             }else{
                 if(!p.edit().putBoolean("seen_"+id,true).commit())throw new IllegalStateException("journal unavailable");
+                String op=command.getString("operation");
+                try{Diagnostics.started(op,id);}catch(Throwable ignored){}
+                Throwable failure=null;
                 try{
-                    result=NativeUlives.execute(c,conf.profile,command.getString("operation"),command.getJSONObject("payload"),id);
+                    result="diagnostics.list".equals(op)?Diagnostics.read(c):NativeUlives.execute(c,conf.profile,op,command.getJSONObject("payload"),id);
                     if(!result.has("error"))state="succeeded";
-                }catch(Throwable e){result=new JSONObject().put("error","native_operation_failed_or_uncertain");}
+                }catch(Throwable e){failure=e;result=new JSONObject().put("error","native_operation_failed_or_uncertain");}
+                try{Diagnostics.finished(op,id,"succeeded".equals(state),failure,result.optString("error",null));}catch(Throwable ignored){}
             }
             JSONObject reply=new JSONObject().put("id",id).put("claim_nonce",nonce).put("status",state).put("result",result);
             try{post(conf,"/device/result",reply);}catch(Exception e){status="Result uncertain; no automatic replay";return;}
