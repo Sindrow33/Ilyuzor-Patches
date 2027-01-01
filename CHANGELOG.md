@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.2.0-dev.1
+## 0.3.0-dev.1
 
-Signed experimental update for ULives 1.14.6. Same signing key and existing JSON pairing; adds attributes, categories, inventory, simple shop price edits, task reflection option, adaptive connection dialog and offline command queue. New device features require runtime testing. Back up your data. Select only ULives personal HTTPS bridge.
+Signed experimental update for ULives 1.14.6. Existing key and pairing preserved. Adds signed reward definitions, subtask completion, dictated reflections, checked deletion, inventory adjustments, groups, attribute models/ranges, image thumbnails/attachments and native backup controls. New operations need device testing; profile avatar and heterogeneous Pomodoro are not implemented. Back up before patching. Select only ULives personal HTTPS bridge.
