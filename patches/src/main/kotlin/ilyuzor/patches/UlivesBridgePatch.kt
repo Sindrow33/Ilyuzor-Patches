@@ -25,5 +25,10 @@ val ulivesBridgePatch = patch(
             parameters = emptyList()
         )
         resume.method.addInstruction(0, "invoke-static {p0}, Lilyuzor/bridge/Bridge;->onResume(Landroid/app/Activity;)V")
+        // Observe only the app's backup controller and native feedback; no cloud credential access.
+        Fingerprint(definingClass = "Lh12;", name = "b", returnType = "Lbu3;", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {p0}, Lilyuzor/bridge/NativeBackup;->capture(Ljava/lang/Object;)V")
+        Fingerprint(definingClass = "Le02;", name = "e", returnType = "V", parameters = listOf("Ltz1;"))
+            .method.addInstruction(0, "invoke-static {p0, p1}, Lilyuzor/bridge/NativeBackup;->feedback(Ljava/lang/Object;Ljava/lang/Object;)V")
     }
 }
