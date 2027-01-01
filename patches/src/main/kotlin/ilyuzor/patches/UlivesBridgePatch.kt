@@ -14,7 +14,7 @@ val ulivesBridgePatch = patch(
     compatibleWith(Compatibility(
         name = "ULives",
         packageName = "io.ulives.plana",
-        targets = listOf(AppTarget(version = "1.14.6"))
+        targets = listOf(AppTarget(version = "1.14.6", minSdk = 32))
     ))
     extendWith("extensions/extension.mpe")
     execute {
