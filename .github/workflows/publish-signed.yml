@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'release-input/patches-0.3.4-dev.1.mpp'
+      - '.github/workflows/publish-signed.yml'
 permissions:
   contents: write
 jobs:
@@ -20,7 +21,7 @@ jobs:
           const data=fs.readFileSync(file);
           const pub=fs.readFileSync('release-input/morphe-signing.pub','utf8').trim();
           const raw=Buffer.from(pub,'base64');
-          if(c.createHash('sha256').update(raw).digest('hex')!=='2a44f60fe71dccf191fe600b598411d1e70f60d30dd3e7fc9778bc3588a8cd10')throw Error('wrong public signer');
+          if(c.createHash('sha256').update(raw).digest('hex')!=='e93ff729a244c5f165914eb0a5183db3a9452d3af8db3103ab361a7817cb7073')throw Error('wrong public signer');
           const magic=Buffer.from('MorpheSig1 ');
           const i=data.lastIndexOf(magic);
           if(i<22||data.readUInt32LE(i-22)!==0x06054b50||data.readUInt16LE(i-2)!==data.length-i)throw Error('invalid signed zip');
