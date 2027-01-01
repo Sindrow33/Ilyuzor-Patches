@@ -113,7 +113,7 @@ val ulivesDiagnosticsPatch = patch(
 
 val ulivesAppearancePatch = patch(
     name = "ULives appearance",
-    description = "Task and characteristic image tools; requires corresponding entity module for each operation.",
+    description = "Native-themed pairing dialog and image tools; requires corresponding entity module for each operation.",
     default = false
 ) {
     compatibleWith(ulivesCompatibility)
@@ -121,6 +121,25 @@ val ulivesAppearancePatch = patch(
     execute {
         Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
             .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->appearance()V")
+        // The exact native root theme lambda; the extension observes only case 11.
+        Fingerprint(
+            definingClass = "Lx9;", name = "o", returnType = "Ljava/lang/Object;",
+            parameters = listOf("Ljava/lang/Object;", "Ljava/lang/Object;")
+        ).method.addInstruction(0, "invoke-static/range {p0 .. p0}, Lilyuzor/bridge/ThemeCapture;->observeRoot(Ljava/lang/Object;)V")
+    }
+}
+
+/** Local profile avatar preview only. Intentionally not part of legacy preset. */
+val ulivesLocalProfileAvatarPatch = patch(
+    name = "ULives local profile avatar (preview)",
+    description = "Local Photo Picker and private per-profile avatar preview in bridge settings. Does not change native profile cards or sync remotely.",
+    default = false
+) {
+    compatibleWith(ulivesCompatibility)
+    dependsOn(ulivesConnectionCorePatch)
+    execute {
+        Fingerprint(definingClass = CAPABILITIES, name = "install", returnType = "V", parameters = emptyList())
+            .method.addInstruction(0, "invoke-static {}, Lilyuzor/bridge/ModuleCapabilities;->localProfileAvatar()V")
     }
 }
 

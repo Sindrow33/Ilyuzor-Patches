@@ -190,24 +190,38 @@ public final class Bridge {
     private static Button button(Activity a,String value,int fg,int bg){Button b=new Button(a);b.setText(value);b.setAllCaps(false);b.setTextColor(fg);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setTextSize(15);b.setBackground(surface(bg,0,dp(a,14)));return b;}
     private static void show(Activity a){
         if(showing||a.isFinishing()||a.isDestroyed())return;showing=true;
-        String theme=NativeUlives.themeMode();
-        boolean dark="DARK".equals(theme)||(!"LIGHT".equals(theme)&&(a.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
-        int bg=Color.parseColor(dark?"#23232B":"#F7F7FC"),fg=Color.parseColor(dark?"#F1F1F7":"#20212C"),muted=Color.parseColor(dark?"#B8BACB":"#63677B"),accent=Color.parseColor(dark?"#A7AFFF":"#6F7CF6"),fieldColor=Color.parseColor(dark?"#30313B":"#FFFFFF"),outline=Color.parseColor(dark?"#46485A":"#DADDEB");
+        ThemeCapture.Palette palette=ThemeCapture.palette(a);
+        int bg=palette.bg,fg=palette.fg,muted=palette.muted,accent=palette.accent,fieldColor=palette.fieldColor,outline=palette.outline;
         Dialog d=new Dialog(a);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        // Present no unprotected frame, and never load saved credentials into a View.
+        Window secureWindow=d.getWindow();
+        if(secureWindow==null){showing=false;return;}
+        secureWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(a,22),dp(a,22),dp(a,22),dp(a,18));body.setBackground(surface(bg,0,dp(a,24)));
         TextView title=label(a,"Лотос · ULives",fg,22);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);body.addView(title);
         TextView info=label(a,config==null?"Подключение не настроено. Вставь код из закрытой страницы.":"Подключение сохранено. Можно оставить код без изменений.",muted,14);
         LinearLayout.LayoutParams textParams=new LinearLayout.LayoutParams(-1,-2);textParams.topMargin=dp(a,12);body.addView(info,textParams);
         TextView state=label(a,status,accent,13);LinearLayout.LayoutParams stateParams=new LinearLayout.LayoutParams(-1,-2);stateParams.topMargin=dp(a,8);body.addView(state,stateParams);
-        EditText token=new EditText(a);token.setTextColor(fg);token.setHintTextColor(muted);token.setHint("Код подключения JSON");token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);token.setSingleLine(false);token.setMaxLines(5);token.setPadding(dp(a,14),dp(a,10),dp(a,14),dp(a,10));token.setBackground(surface(fieldColor,outline,dp(a,16)));
+        EditText token=new EditText(a);token.setTextColor(fg);token.setHintTextColor(muted);token.setHint("Код подключения JSON");token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);token.setSingleLine(false);token.setMaxLines(5);
+        token.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+        token.setSaveEnabled(false);token.setFreezesText(false);
+        token.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        token.setImportantForContentCapture(android.view.View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        token.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING|android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);token.setPadding(dp(a,14),dp(a,10),dp(a,14),dp(a,10));token.setBackground(surface(fieldColor,outline,dp(a,16)));
         LinearLayout.LayoutParams inputParams=new LinearLayout.LayoutParams(-1,-2);inputParams.topMargin=dp(a,16);body.addView(token,inputParams);
-        Button save=button(a,config==null?"Подключить":"Сохранить новый код",Color.WHITE,dark?Color.parseColor("#565FCE"):accent);
+        Button save=button(a,config==null?"Подключить":"Сохранить новый код",palette.onAccent,accent);
         LinearLayout.LayoutParams buttonParams=new LinearLayout.LayoutParams(-1,dp(a,48));buttonParams.topMargin=dp(a,16);body.addView(save,buttonParams);
+        if(ModuleCapabilities.hasLocalProfileAvatar()){
+            Button avatar=button(a,"Локальный аватар профиля",fg,fieldColor);
+            LinearLayout.LayoutParams avatarParams=new LinearLayout.LayoutParams(-1,dp(a,48));
+            avatarParams.topMargin=dp(a,10);body.addView(avatar,avatarParams);
+            avatar.setOnClickListener(v->{d.dismiss();ProfileAvatar.showLocal(a);});
+        }
         LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.END);actions.setOrientation(LinearLayout.HORIZONTAL);
         Button later=button(a,"Закрыть",accent,bg);actions.addView(later,new LinearLayout.LayoutParams(0,dp(a,44),1));later.setOnClickListener(v->d.dismiss());
         if(config!=null){Button disconnect=button(a,"Отключить",muted,bg);actions.addView(disconnect,new LinearLayout.LayoutParams(0,dp(a,44),1));disconnect.setOnClickListener(v->{paused=true;config=null;prefs(a).edit().remove("connection").apply();status="Disconnected";capabilitiesAcceptedFor=null;stopPolling();ConnectionJournal.disconnected();d.dismiss();});}
         body.addView(actions);android.widget.ScrollView scroll=new android.widget.ScrollView(a);scroll.setFillViewport(false);scroll.addView(body);d.setContentView(scroll);
-        d.setOnDismissListener(x->showing=false);d.show();Window window=d.getWindow();if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.setLayout(Math.min(a.getResources().getDisplayMetrics().widthPixels-dp(a,32),dp(a,440)),WindowManager.LayoutParams.WRAP_CONTENT);window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}
+        d.setOnDismissListener(x->{token.setText("");showing=false;});d.show();Window window=d.getWindow();if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.setLayout(Math.min(a.getResources().getDisplayMetrics().widthPixels-dp(a,32),dp(a,440)),WindowManager.LayoutParams.WRAP_CONTENT);window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}
         save.setOnClickListener(v->{
             String value=token.getText().toString();if(value.trim().isEmpty()){info.setText("Вставь код подключения или закрой окно.");return;}
             token.setText("");paused=true;save.setEnabled(false);
@@ -266,6 +280,20 @@ public final class Bridge {
                     if(!ModuleCapabilities.allows(op,payload)) result=new JSONObject().put("error","module_not_installed_or_unsupported_operation");
                     else if("diagnostics.connection".equals(op))result=ConnectionJournal.read(c);
                     else if("diagnostics.list".equals(op))result=ConnectionJournal.isEnabled()?Diagnostics.read(c):new JSONObject().put("error","diagnostics_module_not_installed");
+                    else if("images.replace_blob".equals(op)){
+                        result=ImagesHelper.preflightBlob(c,conf.profile,payload);
+                        if(!result.has("error")){
+                            byte[] media=null;
+                            // Isolate fetch exceptions: never pass request headers, credentials, or remote errors into diagnostics.
+                            try{media=PrivateImageFetch.fetch(c,conf.origin,conf.device,conf.service,id,nonce,conf.profile,payload);}
+                            catch(Throwable ignored){result=new JSONObject().put("error","private_media_fetch_failed");}
+                            if(media!=null){
+                                if(paused||!foreground()||config!=conf||NativeUlives.profile()!=conf.profile||!ModuleCapabilities.allows(op,payload))
+                                    result=new JSONObject().put("error","profile_or_connection_changed");
+                                else result=ImagesHelper.replaceBlob(c,conf.profile,payload,media);
+                            }
+                        }
+                    }
                     else result=NativeUlives.execute(c,conf.profile,op,payload,id);
                     if(!result.has("error"))state="succeeded";
                 }catch(Throwable e){failure=e;result=new JSONObject().put("error","native_operation_failed_or_uncertain");}

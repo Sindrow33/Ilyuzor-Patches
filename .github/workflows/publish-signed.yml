@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'release-input/patches-0.3.6-dev.1.mpp'
+      - 'release-input/patches-0.4.0-dev.1.mpp'
 permissions:
   contents: write
 jobs:
@@ -16,7 +16,7 @@ jobs:
           set -euo pipefail
           node <<'JS'
           const fs=require('fs'), c=require('crypto');
-          const file='release-input/patches-0.3.6-dev.1.mpp';
+          const file='release-input/patches-0.4.0-dev.1.mpp';
           const data=fs.readFileSync(file);
           const pub=fs.readFileSync('release-input/morphe-signing.pub','utf8').trim();
           const raw=Buffer.from(pub,'base64');
@@ -32,16 +32,16 @@ jobs:
           if(!c.verify(null,message,publicKey,Buffer.from(sig,'base64')))throw Error('invalid signature');
           console.log('Verified Ed25519 signature / SHA-256:',c.createHash('sha256').update(data).digest('hex'));
           JS
-          unzip -tq release-input/patches-0.3.6-dev.1.mpp
-          unzip -p release-input/patches-0.3.6-dev.1.mpp META-INF/MANIFEST.MF | grep -Fx 'Version: 0.3.6-dev.1' || unzip -p release-input/patches-0.3.6-dev.1.mpp META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx 'Version: 0.3.6-dev.1'
-          jq -e '.version=="0.3.6-dev.1" and (.patches | length == 1) and .patches[0].name=="ULives personal HTTPS bridge" and .patches[0].default==false' release-input/patches-list.json
+          unzip -tq release-input/patches-0.4.0-dev.1.mpp
+          unzip -p release-input/patches-0.4.0-dev.1.mpp META-INF/MANIFEST.MF | grep -Fx 'Version: 0.4.0-dev.1' || unzip -p release-input/patches-0.4.0-dev.1.mpp META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx 'Version: 0.4.0-dev.1'
+          jq -e '.version=="0.4.0-dev.1" and (.patches | length == 10) and (all(.patches[]; .default==false)) and ([.patches[].name] | index("ULives personal HTTPS bridge") != null) and ([.patches[].name] | index("ULives connection core") != null)' release-input/patches-list.json
       - name: Publish new signed prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION=0.3.6-dev.1
-          NOTES="Signed experimental stability fix for ULives 1.14.6. All bridge data queries now use the app-native pooled SQLite driver; removes separate Android SQLite opening that correlated with native WAL SIGBUS failures. Preserves countdown sorting, diagnostics, pairing and signing key. Device runtime validation still required."
+          VERSION=0.4.0-dev.1
+          NOTES="Signed experimental modular update for ULives 1.14.6. Shared foreground connection core and selectable task, achievement, shop, characteristic, appearance, diagnostics and backup modules; separate local avatar preview option. Preserves pairing and signing key; keeps the original package and Premium untouched. Device runtime validation still required."
           gh release create "v$VERSION" "release-input/patches-$VERSION.mpp" --target "$GITHUB_SHA" --prerelease --title "Ilyuzor Patches $VERSION (signed experimental)" --notes "$NOTES"
           cp release-input/patches-list.json patches-list.json
           cp release-input/morphe-signing.pub morphe-signing.pub

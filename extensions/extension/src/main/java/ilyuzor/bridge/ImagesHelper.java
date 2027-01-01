@@ -44,8 +44,8 @@ final class ImagesHelper {
         Record(long id,long updated,String title,String icon,String kind){this.id=id;this.updated=updated;this.title=title;this.icon=icon;this.kind=kind;}
     }
     private static Record read(Context ctx,long profile,String kind,long id)throws Exception {
-        if(!kind.equals("task")&&!kind.equals("attribute"))throw new IllegalArgumentException("unsupported_kind");
-        String sql=kind.equals("task")?"SELECT title,updated_at,NULL AS icon FROM Task WHERE profile_id=? AND id=?":"SELECT name AS title,updated_at,icon FROM Attribute WHERE profile_id=? AND id=?";
+        if(!kind.equals("task")&&!kind.equals("attribute")&&!kind.equals("item"))throw new IllegalArgumentException("unsupported_kind");
+        String sql=kind.equals("task")?"SELECT title,updated_at,NULL AS icon FROM Task WHERE profile_id=? AND id=?":(kind.equals("item")?"SELECT name AS title,updated_at,icon FROM Item WHERE profile_id=? AND id=?":"SELECT name AS title,updated_at,icon FROM Attribute WHERE profile_id=? AND id=?");
         JSONArray rows=NativeUlives.query(ctx,sql,String.valueOf(profile),String.valueOf(id));
         if(rows.length()==0)throw new IllegalArgumentException("not_found");
         if(rows.length()!=1)throw new IllegalStateException("ambiguous_target");
@@ -122,15 +122,19 @@ final class ImagesHelper {
     private static String prepareImage(Context ctx,String encoded)throws Exception {
         if(encoded.length()<16||encoded.length()>MAX_INPUT_B64||!encoded.matches("[A-Za-z0-9+/]+={0,2}"))throw new IllegalArgumentException("invalid_image_payload");
         byte[] raw=Base64.decode(encoded,Base64.NO_WRAP);if(raw.length>MAX_INPUT_B64*3/4)throw new IllegalArgumentException("image_payload_too_large");
+        return prepareRaster(ctx,raw,false);
+    }
+    private static String prepareRaster(Context ctx,byte[] raw,boolean highQuality)throws Exception {
+        if(raw.length<8 || raw.length>4*1024*1024)throw new IllegalArgumentException("image_payload_too_large");
         boolean png=raw.length>=8&&raw[0]==(byte)0x89&&raw[1]==0x50&&raw[2]==0x4e&&raw[3]==0x47&&raw[4]==0x0d&&raw[5]==0x0a&&raw[6]==0x1a&&raw[7]==0x0a;
         boolean jpeg=raw.length>=3&&raw[0]==(byte)0xff&&raw[1]==(byte)0xd8&&raw[2]==(byte)0xff;
         if(!png&&!jpeg)throw new IllegalArgumentException("png_or_jpeg_required");
         BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(raw,0,raw.length,opt);validateBounds(opt);
-        int sample=1;while(Math.max(opt.outWidth,opt.outHeight)/sample>2048)sample*=2;opt.inSampleSize=sample;opt.inJustDecodeBounds=false;
-        Bitmap b=BitmapFactory.decodeByteArray(raw,0,raw.length,opt);if(b==null)throw new IllegalArgumentException("image_decode_failed");b=scaleDown(b,1024);
+        int sample=1;while(Math.max(opt.outWidth,opt.outHeight)/sample>(highQuality?4096:2048))sample*=2;opt.inSampleSize=sample;opt.inJustDecodeBounds=false;
+        Bitmap b=BitmapFactory.decodeByteArray(raw,0,raw.length,opt);if(b==null)throw new IllegalArgumentException("image_decode_failed");b=scaleDown(b,highQuality?4096:1024);
         try {
             // Re-encode to discard EXIF/metadata and to ensure this is real raster data.
-            boolean alpha=b.hasAlpha();byte[] image=encode(b,alpha?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,90);
+            boolean alpha=highQuality?png:b.hasAlpha();byte[] image=encode(b,alpha?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,highQuality?97:90);
             if(image.length>4*1024*1024)throw new IllegalArgumentException("normalized_image_too_large");
             String name=UUID.randomUUID()+(alpha?".png":".jpg");Object imageKind=get(c("icd"),"t");
             File dir=(File)call(c("dkd"),"f",ts(Context.class,"icd"),ctx,imageKind);
@@ -175,7 +179,7 @@ final class ImagesHelper {
             Object old=task(repo("ypb"),profile,rec.id);
             if(!((List<?>)get(old,"p")).isEmpty())return error("complex_task_edit_not_supported");
             if(taskImages(old).size()>=MAX_TASK_IMAGES)return error("bridge_task_image_limit");
-        }else if(attributeCommit==null)return error("attribute_image_write_not_integrated");
+        }else if(!rec.kind.equals("item")&&attributeCommit==null)return error("attribute_image_write_not_integrated");
         if(!current(profile))return error("active_profile_changed");
         String newRef=prepareImage(ctx,p.getString("image_base64"));
         // Never delete an imported file if the save might have been committed; let native image management handle orphans.
@@ -184,17 +188,85 @@ final class ImagesHelper {
             saveTask(ctx,profile,rec,newRef);
             boolean saved=false;for(Object image:taskImages(task(repo("ypb"),profile,rec.id)))if(newRef.equals(reference(image)))saved=true;
             if(!saved)return error("task_image_save_not_verified");
+        }else if(rec.kind.equals("item")){
+            JSONObject internal=new JSONObject(p.toString()).put("internal_expected_icon",rec.icon==null?JSONObject.NULL:rec.icon);
+            JSONObject result=ShopModule.commitIcon(ctx,profile,internal,newRef);if(result.has("error"))return result;
         }else{
             JSONObject result=attributeCommit.save(rec.id,newRef);if(result==null||result.has("error"))return error("attribute_image_save_not_verified");
             if(!newRef.equals(read(ctx,profile,rec.kind,rec.id).icon))return error("attribute_image_save_not_verified");
         }
         return new JSONObject().put("kind",rec.kind).put("id",String.valueOf(rec.id)).put("image_saved",true);
     }
+    // Selected image fingerprint includes its reference and content, not a publicly exposed path.
+    static String fingerprint(Context ctx,String ref)throws Exception {
+        if(ref==null)return "none";
+        java.security.MessageDigest md=java.security.MessageDigest.getInstance("SHA-256");
+        md.update(ref.getBytes(java.nio.charset.StandardCharsets.UTF_8));md.update((byte)0);
+        File f=localFile(ctx,ref);if(f!=null){long total=0;try(java.io.InputStream in=new java.io.FileInputStream(f)){byte[] b=new byte[16384];int n;while((n=in.read(b))!=-1){total+=n;if(total>MAX_SOURCE_FILE)throw new IllegalStateException("source_image_too_large");md.update(b,0,n);}}}
+        else if(!plainIcon(ref))throw new IllegalStateException("source_image_unavailable");
+        StringBuilder out=new StringBuilder();for(byte b:md.digest())out.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return out.toString();
+    }
+    private static String selectedReference(Context ctx,long profile,Record rec,int index)throws Exception {
+        if(rec.kind.equals("task")){
+            List<?> refs=taskImages(task(repo("ypb"),profile,rec.id));if(index<0||index>=refs.size())throw new IllegalArgumentException("image_index_not_found");
+            String ref=reference(refs.get(index));if(ref==null)throw new IllegalStateException("unknown_image_reference");return ref;
+        }
+        if(index!=0)throw new IllegalArgumentException("image_index_not_found");return rec.icon;
+    }
+    private static JSONObject snapshot(Context ctx,long profile,Record rec,JSONObject p)throws Exception {
+        int index=p.getInt("index");String ref=selectedReference(ctx,profile,rec,index);String hash=fingerprint(ctx,ref);
+        if(!current(profile)||read(ctx,profile,rec.kind,rec.id).updated!=rec.updated)return error("entity_changed_during_read");
+        return new JSONObject().put("kind",rec.kind).put("id",String.valueOf(rec.id)).put("profile_id",String.valueOf(profile)).put("title",rec.title).put("updated_at",rec.updated).put("index",index).put("image_sha256",hash);
+    }
+    private static void verifySelected(Context ctx,long profile,Record rec,JSONObject p,int index)throws Exception {
+        if(!current(profile))throw new IllegalStateException("active_profile_changed");Record latest=read(ctx,profile,rec.kind,rec.id);
+        if(latest.updated!=rec.updated||!latest.title.equals(rec.title)||!p.getString("expected_title").equals(latest.title)||p.getLong("expected_updated_at")!=latest.updated)throw new IllegalStateException("entity_changed_since_confirmation");
+        if(!p.getString("expected_image_sha256").equals(fingerprint(ctx,selectedReference(ctx,profile,latest,index))))throw new IllegalStateException("image_changed_since_confirmation");
+    }
+    private static Object replacedTaskImage(Object task,int index,String ref)throws Exception {
+        List<?> old=taskImages(task);if(index<0||index>=old.size())throw new IllegalArgumentException("image_index_not_found");
+        List<Object> updated=new ArrayList<>(old);String mime=ref.endsWith(".png")?"image/png":"image/jpeg";
+        updated.set(index,make("wu5",ts(int.class,String.class,String.class),58,ref,mime));
+        return call(c("a1c"),"a",ts("a1c",long.class,String.class,String.class,String.class,List.class,"ng7","ng7",Long.class,Long.class,List.class,"qe9","q3c",List.class,List.class,"rt9",int.class,int.class,int.class,"hpb",boolean.class,String.class,"rhb",int.class),
+            task,0L,null,null,null,updated,null,null,null,null,null,null,null,null,null,null,0,0,0,null,false,null,null,268435455&~32);
+    }
+    /** Validate the confirmed target before any private media download or native file write. */
+    static JSONObject preflightBlob(Context ctx,long profile,JSONObject p)throws Exception {
+        if(Looper.myLooper()==Looper.getMainLooper()||!current(profile))return error("background_profile_required");
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
+        String kind=p.getString("kind");if(!kind.equals("task")&&!kind.equals("item"))return error("hq_kind_not_supported_yet");
+        Record rec=read(ctx,profile,kind,id(p));int index=p.getInt("index");verifySelected(ctx,profile,rec,p,index);
+        if(kind.equals("task")&&!((List<?>)get(task(repo("ypb"),profile,rec.id),"p")).isEmpty())return error("complex_task_edit_not_supported");
+        return new JSONObject().put("ready",true);
+    }
+    /** One explicit HQ task image replacement or item icon update; caller supplies bytes fetched only from paired private origin. */
+    static JSONObject replaceBlob(Context ctx,long profile,JSONObject p,byte[] bytes)throws Exception {
+        if(Looper.myLooper()==Looper.getMainLooper()||!current(profile))return error("background_profile_required");
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
+        String kind=p.getString("kind");if(!kind.equals("task")&&!kind.equals("item"))return error("hq_kind_not_supported_yet");
+        Record rec=read(ctx,profile,kind,id(p));int index=p.getInt("index");verifySelected(ctx,profile,rec,p,index);
+        if(kind.equals("task")){Object old=task(repo("ypb"),profile,rec.id);if(!((List<?>)get(old,"p")).isEmpty())return error("complex_task_edit_not_supported");}
+        String oldRef=selectedReference(ctx,profile,rec,index);String ref=prepareRaster(ctx,bytes,true);
+        // Native publication comes first; old image is never deleted. If a race occurs the new file is an orphan for native cleanup.
+        verifySelected(ctx,profile,rec,p,index);
+        if(kind.equals("item")){
+            JSONObject meta=new JSONObject(p.toString()).put("internal_expected_icon",oldRef==null?JSONObject.NULL:oldRef);
+            return ShopModule.commitIcon(ctx,profile,meta,ref);
+        }
+        Object r=repo("ypb"),db=call(r,"O",ts());final List<String> expectedRefs=new ArrayList<>();
+        Object callback=Proxy.newProxyInstance(c("t55").getClassLoader(),new Class<?>[]{c("t55")},(o,m,args)->{
+            if("f".equals(m.getName())){verifySelected(ctx,profile,rec,p,index);Object old=task(r,profile,rec.id);if(!((List<?>)get(old,"p")).isEmpty())throw new IllegalStateException("complex_task_edit_not_supported");List<?> list=taskImages(old);for(int i=0;i<list.size();i++)expectedRefs.add(i==index?ref:reference(list.get(i)));call(r,"l1",ts("a1c"),replacedTaskImage(old,index,ref));return get(c("bsd"),"a");}
+            if("toString".equals(m.getName()))return "Personal task image replacement";if("hashCode".equals(m.getName()))return System.identityHashCode(o);if("equals".equals(m.getName()))return o==args[0];throw new UnsupportedOperationException();});
+        call(db,"z",ts("t55"),callback);call(r,"u0",ts(long.class,String.class),rec.id,"Bridge image replacement");List<?> actual=taskImages(task(r,profile,rec.id));if(actual.size()!=expectedRefs.size())return error("task_image_count_changed");for(int i=0;i<actual.size();i++)if(!Objects.equals(expectedRefs.get(i),reference(actual.get(i))))return error("task_image_replacement_not_verified");
+        return new JSONObject().put("kind",kind).put("id",String.valueOf(rec.id)).put("index",index).put("image_saved",true);
+    }
     static JSONObject execute(Context ctx,long profile,String op,JSONObject p,AttributeCommit attributeCommit)throws Exception {
         if(Looper.myLooper()==Looper.getMainLooper())return error("background_worker_required");
         if(!current(profile))return error("active_profile_changed");
         if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
         String kind=p.getString("kind");long id=id(p);Record record=read(ctx,profile,kind,id);
-        switch(op){case "images.list":return info(ctx,profile,record);case "images.preview":return preview(ctx,profile,record,p);case "images.attach":return attach(ctx,profile,record,p,attributeCommit);default:return error("unsupported_operation");}
+        switch(op){case "images.snapshot":return snapshot(ctx,profile,record,p);case "images.list":return info(ctx,profile,record);case "images.preview":return preview(ctx,profile,record,p);case "images.attach":return attach(ctx,profile,record,p,attributeCommit);default:return error("unsupported_operation");}
     }
 }

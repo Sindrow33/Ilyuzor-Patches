@@ -372,11 +372,8 @@ final class NativeUlives {
             references.put("subtasks",count(ctx,"SELECT COUNT(*) AS n FROM SubTaskSetting WHERE task_id=?",idStr));
             references.put("achievement_conditions",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCondition WHERE related_task_id=?",idStr));
         }else if(kind.equals("attribute")){
-            references.put("reward_rules",count(ctx,"SELECT COUNT(*) AS n FROM Reward WHERE attribute_id=?",idStr));
-            references.put("experience_history",count(ctx,"SELECT COUNT(*) AS n FROM ExperienceRewardHistory WHERE profile_id=? AND attribute_id=?",pid,idStr));
-            references.put("reset_rules",count(ctx,"SELECT COUNT(*) AS n FROM AttributeResetRuleRecord WHERE profile_id=? AND attribute_id=?",pid,idStr));
-            references.put("reset_history",count(ctx,"SELECT COUNT(*) AS n FROM AttributeResetAudit WHERE profile_id=? AND attribute_id=?",pid,idStr));
-            references.put("achievement_conditions",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCondition WHERE related_attribute_id=?",idStr));
+            references=AttributeDependencies.deletionCounts(ctx,profile,id);
+            out.put("deletion_allowed",AttributeDependencies.deletionAllowed(references));
         }else if(kind.equals("achievement")){
             references.put("cycles",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCycle WHERE achievement_id=?",idStr));
             references.put("dependent_achievements",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCondition WHERE related_achievement_id=?",idStr));
@@ -408,8 +405,20 @@ final class NativeUlives {
                 if(refs.getLong("cycles")>0||refs.getLong("dependent_achievements")>0)return error("achievement_history_or_dependency_requires_manual_review");
                 call(repo("ys"),"m",ts(long.class,long.class),profile,id);break;
             case "attribute":
-                for(String key:Arrays.asList("reward_rules","experience_history","reset_rules","reset_history","achievement_conditions"))if(refs.getLong(key)>0)return error("attribute_has_dependent_data").put("references",refs);
-                Object ar=repo("hf1");call(call(ar,"g",ts()),"z",ts("t55"),create("we1",ts("hf1",long.class,int.class),ar,id,1));call(ar,"o",ts());break;
+                if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+                if(!AttributeDependencies.deletionAllowed(refs))return error("attribute_has_dependent_or_unverified_data").put("references",refs);
+                Object ar=repo("hf1"),db=call(ar,"g",ts());
+                // Recheck target identity, timestamp, and every count under the native deletion transaction.
+                // The native callback may remove current attribute experience; it never receives any dependency cleanup command.
+                transaction(ar,"g",()->{
+                    if(profile()!=profile)throw new IllegalStateException("active_profile_changed");
+                    JSONObject fresh=deletionPreview(ctx,profile,"attribute",id);
+                    if(fresh.has("error")||!fresh.getString("title").equals(p.getString("expected_title"))||fresh.getLong("updated_at")!=p.getLong("expected_updated_at"))throw new IllegalStateException("attribute_changed_since_confirmation");
+                    JSONObject current=fresh.getJSONObject("references");
+                    if(!AttributeDependencies.deletionAllowed(current)||current.length()!=expected.length())throw new IllegalStateException("attribute_dependencies_changed");
+                    Iterator<String> fields=current.keys();while(fields.hasNext()){String key=fields.next();if(!expected.has(key)||expected.getLong(key)!=current.getLong(key))throw new IllegalStateException("attribute_dependencies_changed");}
+                    call(db,"z",ts("t55"),create("we1",ts("hf1",long.class,int.class),ar,id,1));return null;
+                });call(ar,"o",ts());break;
             case "item":
                 for(String key:Arrays.asList("reward_rules","inventory_quantity","costs","history","achievement_conditions"))if(refs.getLong(key)!=0)return error("item_has_dependent_data").put("references",refs);
                 if(!Boolean.TRUE.equals(call(repo("gi6"),"p",ts(long.class,Long.class,boolean.class),id,profile,true)))return error("native_app_rejected_deletion");break;
@@ -567,8 +576,250 @@ final class NativeUlives {
         if(notes.size()!=1||n(field(result,"b"))!=profile)throw new IllegalStateException("note_result_invalid");
         long nid=n(field(notes.get(0),"a"));
         JSONArray saved=query(ctx,"SELECT id,content,mood_option_id FROM Note WHERE profile_id=? AND id=? AND related_type='TASK' AND related_id=?",String.valueOf(profile),String.valueOf(nid),String.valueOf(taskId));
-        if(saved.length()!=1||!content.equals(saved.getJSONObject(0).getString("content"))||(mood!=null&&saved.getJSONObject(0).optLong("mood_option_id",-1)!=mood.longValue()))throw new IllegalStateException("reflection_not_verified");
+        if(saved.length()!=1||!content.equals(saved.getJSONObject(0).getString("content"))||(mood==null?!saved.getJSONObject(0).isNull("mood_option_id"):saved.getJSONObject(0).optLong("mood_option_id",-1)!=mood.longValue()))throw new IllegalStateException("reflection_not_verified");
         return new JSONObject().put("note_id",String.valueOf(nid)).put("task_id",String.valueOf(taskId));
+    }
+    private static Object requirePendingTask(Context ctx,long profile,long tid,long pid)throws Exception{
+        Object r=repo("ypb"),t=call(r,"U",ts(long.class,boolean.class),tid,true);
+        if(t==null||n(field(t,"b"))!=profile||field(t,"r")==null||n(field(field(t,"r"),"a"))!=pid||
+            query(ctx,"SELECT p.id FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.id=? AND t.profile_id=? AND p.id=? AND t.status='ACTIVE' AND p.status='PENDING'",String.valueOf(tid),String.valueOf(profile),String.valueOf(pid)).length()!=1)
+            throw new IllegalArgumentException("task_period_changed_or_not_pending");
+        return t;
+    }
+    private static Object nativeDate(String value)throws Exception{
+        if(!value.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?"))throw new IllegalArgumentException("local_datetime_required");
+        java.time.LocalDateTime dt=java.time.LocalDateTime.parse(value);
+        if(dt.getYear()<2000||dt.getYear()>2100)throw new IllegalArgumentException("date_out_of_range");
+        return create("ng7",ts(int.class,int.class,int.class,int.class,int.class,int.class,int.class),dt.getYear(),dt.getMonthValue(),dt.getDayOfMonth(),dt.getHour(),dt.getMinute(),dt.getSecond(),0);
+    }
+    private static long dateMillis(Object date)throws Exception{return n(call(c("t1g"),"c",ts("ng7"),date));}
+    private static JSONArray typedWeekdays(String raw)throws Exception{
+        JSONArray a=new JSONArray();if(raw==null||raw.isEmpty())return a;
+        Set<Integer> seen=new TreeSet<>();
+        for(String d:raw.split(",",-1)){if(!d.matches("[1-7]"))throw new IllegalArgumentException("unsupported_native_weekdays");if(!seen.add(Integer.parseInt(d)))throw new IllegalArgumentException("unsupported_native_weekdays");}
+        for(int d:seen)a.put(d);return a;
+    }
+    private static JSONObject scheduleRead(Context ctx,long profile,JSONObject p)throws Exception{
+        long tid=parseId(p,"id");row(ctx,"Task",profile,tid);
+        JSONArray rec=query(ctx,"SELECT t.id,r.id AS recurrence_id,r.type,r.task_type,r.interval,r.baseline_start,r.baseline_end,r.end_date,r.end_times,r.days_of_week,CASE WHEN r.baseline_reminders IS NULL OR r.baseline_reminders='' OR r.baseline_reminders='[]' THEN 0 ELSE 1 END AS has_reminders,CASE WHEN r.extended_config IS NULL OR r.extended_config='' THEN 0 ELSE 1 END AS has_extended_config,CASE WHEN r.start_days_of_month IS NULL AND r.end_days_of_month IS NULL AND r.months_of_year IS NULL THEN 0 ELSE 1 END AS has_calendar_constraints FROM Task t LEFT JOIN RecurrenceRuleV2 r ON r.id=t.recurrence_rule_v2_id WHERE t.id=? AND t.profile_id=?",String.valueOf(tid),String.valueOf(profile));
+        if(rec.length()!=1)return error("not_found");JSONObject recurrence=rec.getJSONObject(0);
+        String days=nullable(recurrence,"days_of_week");recurrence.remove("days_of_week");
+        try{recurrence.put("weekdays",typedWeekdays(days));}catch(Exception e){recurrence.put("weekdays_unavailable",true);}
+        Object task=call(repo("ypb"),"U",ts(long.class,boolean.class),tid,true);
+        if(task==null||n(field(task,"b"))!=profile||NativeUlives.profile()!=profile)return error("not_found");
+        Long pid=p.has("period_id")?Long.valueOf(parseId(p,"period_id")):field(task,"r")==null?null:Long.valueOf(n(field(field(task,"r"),"a")));
+        JSONObject out=id(tid).put("recurrence",recurrence);
+        if(pid!=null){
+            JSONArray per=query(ctx,"SELECT p.id,p.status,p.period_start_time,p.period_end_time,p.completed_time,CASE WHEN p.reminders IS NULL OR p.reminders='' OR p.reminders='[]' THEN 0 ELSE 1 END AS has_reminders FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND p.id=?",String.valueOf(profile),String.valueOf(tid),String.valueOf(pid));
+            if(per.length()!=1)return error("period_not_found");out.put("period",per.getJSONObject(0));
+        }
+        return out;
+    }
+    private static Object recurrenceModel(Context ctx,long profile,JSONObject p,Object base)throws Exception{
+        if(p.has("template_task_id")){
+            long src=parseId(p,"template_task_id");Object t=call(repo("ypb"),"U",ts(long.class,boolean.class),src,true);
+            if(t==null||n(field(t,"b"))!=profile)throw new IllegalArgumentException("repeat_template_not_found");base=field(t,"q");
+        }
+        if(base==null)base=call(c("pe9"),"b",ts());
+        Object start=p.has("baseline_start")?nativeDate(p.getString("baseline_start")):field(base,"d"),end=p.has("baseline_end")?(p.isNull("baseline_end")?null:nativeDate(p.getString("baseline_end"))):field(base,"e");
+        if(start==null||end!=null&&dateMillis(end)<=dateMillis(start))throw new IllegalArgumentException("invalid_period_window");
+        String rem=(String)field(base,"f");if((p.has("baseline_start")||p.has("baseline_end"))&&rem!=null&&!rem.isEmpty()&&!"[]".equals(rem))throw new IllegalArgumentException("existing_reminders_require_native_editor");
+        Object type=field(base,"a"),mode=field(base,"b");int interval=(int)n(field(base,"c"));String ext=(String)field(base,"m"),days=(String)field(base,"i");
+        Object startDay=field(base,"j"),endDay=field(base,"k"),months=field(base,"l");
+        if("INSTANT".equals(String.valueOf(type)))throw new IllegalArgumentException("instant_task_schedule_not_supported");
+        if(ext!=null&&!ext.trim().isEmpty()&&(p.has("repeat_type")||p.has("task_type")||p.has("interval")||p.has("weekdays")))throw new IllegalArgumentException("complex_repeat_requires_template");
+        if(p.has("repeat_type")){
+            String t=p.getString("repeat_type");if(!Arrays.asList("NONE","DAILY","WEEKLY").contains(t))throw new IllegalArgumentException("use_native_repeat_template_for_complex_type");
+            type=call(c("df9"),"valueOf",ts(String.class),t);if(!"WEEKLY".equals(t))days=null;startDay=endDay=months=null;
+        }
+        if(p.has("task_type")){
+            String tt=p.getString("task_type");if(!Arrays.asList("ACCUMULATIVE","AUTO_ADVANCE").contains(tt))throw new IllegalArgumentException("unsupported_task_type");mode=call(c("kfc"),"valueOf",ts(String.class),tt);
+        }
+        if(p.has("interval")){interval=p.getInt("interval");if(interval<1||interval>365)throw new IllegalArgumentException("invalid_repeat_interval");}
+        if(p.has("weekdays")){
+            if(!"WEEKLY".equals(String.valueOf(type)))throw new IllegalArgumentException("weekday_requires_weekly");JSONArray w=p.getJSONArray("weekdays");TreeSet<Integer> set=new TreeSet<>();
+            for(int i=0;i<w.length();i++){Object raw=w.get(i);if(!(raw instanceof Number))throw new IllegalArgumentException("invalid_weekday");int d=w.getInt(i);if(((Number)raw).doubleValue()!=d||d<1||d>7||!set.add(d))throw new IllegalArgumentException("invalid_weekday");}
+            if(set.isEmpty())throw new IllegalArgumentException("weekday_required");StringBuilder s=new StringBuilder();for(int d:set){if(s.length()>0)s.append(',');s.append(d);}days=s.toString();
+        }
+        if("WEEKLY".equals(String.valueOf(type))&&typedWeekdays(days).length()==0)throw new IllegalArgumentException("weekday_required");
+        if("NONE".equals(String.valueOf(type))&&interval!=1)throw new IllegalArgumentException("once_interval_must_be_one");
+        return create("qe9",ts("df9","kfc",int.class,"ng7","ng7",String.class,"fg7",Integer.class,String.class,Integer.class,Integer.class,String.class,String.class),type,mode,interval,start,end,rem,field(base,"g"),field(base,"h"),days,startDay,endDay,months,ext);
+    }
+    /** Exact bounded pre/post snapshot of completed/nonpending periods and child history. */
+    private static String taskHistoricalState(Context ctx,long profile,long tid)throws Exception{
+        String a=String.valueOf(profile),b=String.valueOf(tid);
+        JSONArray counts=query(ctx,"SELECT (SELECT COUNT(*) FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND p.status!='PENDING') AS periods,(SELECT COUNT(*) FROM SubTaskPeriod sp JOIN TaskPeriod p ON p.id=sp.task_period_id JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND (p.status!='PENDING' OR sp.status!='PENDING')) AS children",a,b,a,b);
+        if(counts.length()!=1)throw new IllegalStateException("history_unavailable");JSONObject c0=counts.getJSONObject(0);
+        long pc=c0.getLong("periods"),sc=c0.getLong("children");if(pc>100||sc>100)throw new IllegalStateException("history_requires_native_editor");
+        JSONArray past=query(ctx,"SELECT p.id,p.status,p.period_start_time,p.period_end_time,p.completed_time FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND p.status!='PENDING' ORDER BY p.id",a,b);
+        JSONArray sub=query(ctx,"SELECT sp.id,sp.task_period_id,sp.subtask_setting_id,sp.status,sp.removed_at,sp.title_snapshot FROM SubTaskPeriod sp JOIN TaskPeriod p ON p.id=sp.task_period_id JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND (p.status!='PENDING' OR sp.status!='PENDING') ORDER BY sp.id",a,b);
+        if(past.length()!=pc||sub.length()!=sc)throw new IllegalStateException("history_unavailable");
+        return past.toString()+"\n"+sub.toString();
+    }
+    private static void requireNoTaskProgress(Context ctx,long tid)throws Exception{
+        if(query(ctx,"SELECT sp.id FROM SubTaskPeriod sp JOIN TaskPeriod tp ON tp.id=sp.task_period_id WHERE tp.task_id=? AND tp.status='PENDING' AND sp.removed_at IS NULL AND sp.status!='PENDING' LIMIT 1",String.valueOf(tid)).length()!=0||query(ctx,"SELECT c.period_id FROM TaskPeriodCount c JOIN TaskPeriod tp ON tp.id=c.period_id WHERE tp.task_id=? AND tp.status='PENDING' AND c.current_count>0 LIMIT 1",String.valueOf(tid)).length()!=0)
+            throw new IllegalArgumentException("pending_period_progress_requires_native_editor");
+    }
+    private static boolean recurrenceVerified(JSONObject actual,Object config)throws Exception{
+        JSONObject rec=actual.getJSONObject("recurrence");Object e=field(config,"e");
+        return rec.getLong("baseline_start")==dateMillis(field(config,"d"))&&(e==null?rec.isNull("baseline_end"):rec.getLong("baseline_end")==dateMillis(e))&&String.valueOf(field(config,"a")).equals(rec.getString("type"))&&String.valueOf(field(config,"b")).equals(rec.getString("task_type"))&&rec.getInt("interval")==n(field(config,"c"))&&typedWeekdays((String)field(config,"i")).toString().equals(rec.getJSONArray("weekdays").toString());
+    }
+    private static JSONObject scheduleSet(Context ctx,long profile,JSONObject p)throws Exception{
+        long tid=parseId(p,"id"),pid=parseId(p,"period_id");Object r=repo("ypb");
+        if(!p.has("baseline_start"))return error("baseline_start_required");
+        final JSONObject[] result=new JSONObject[1];
+        transaction(r,"O",()->{
+            if(NativeUlives.profile()!=profile)throw new IllegalStateException("profile_changed");
+            Object old=requirePendingTask(ctx,profile,tid,pid);if(field(old,"y")!=null)throw new IllegalArgumentException("counted_task_editor_not_supported");
+            requireNoTaskProgress(ctx,tid);String history=taskHistoricalState(ctx,profile,tid);
+            Object config=recurrenceModel(ctx,profile,p,field(old,"q"));
+            Object updated=call(c("a1c"),"a",ts("a1c",long.class,String.class,String.class,String.class,List.class,"ng7","ng7",Long.class,Long.class,List.class,"qe9","q3c",List.class,List.class,"rt9",int.class,int.class,int.class,"hpb",boolean.class,String.class,"rhb",int.class),old,0L,null,null,null,null,null,null,null,null,null,config,null,null,null,null,0,0,0,null,false,null,null,268435455 & ~65536);
+            if(NativeUlives.profile()!=profile)throw new IllegalStateException("profile_changed");requirePendingTask(ctx,profile,tid,pid);requireNoTaskProgress(ctx,tid);
+            call(r,"l1",ts("a1c"),updated);
+            if(!history.equals(taskHistoricalState(ctx,profile,tid)))throw new IllegalStateException("historical_period_changed");
+            JSONObject actual=scheduleRead(ctx,profile,id(tid));if(actual.has("error")||!recurrenceVerified(actual,config))throw new IllegalStateException("native_schedule_normalized_or_not_verified");
+            result[0]=actual;return null;
+        });
+        call(r,"u0",ts(long.class,String.class),tid,"Bridge schedule update");
+        JSONObject actual=scheduleRead(ctx,profile,id(tid));
+        if(result[0]==null||!actual.getJSONObject("recurrence").toString().equals(result[0].getJSONObject("recurrence").toString()))
+            return actual.put("error","native_schedule_readback_changed");
+        return actual;
+    }
+    private static List<Object> templates(Context ctx,long profile,long tid,Object r)throws Exception{
+        List<?> originals=(List<?>)call(c("qfb"),"b",ts("qfb",long.class,Long.class,int.class),field(r,"b"),tid,null,14);
+        JSONArray rows=query(ctx,"SELECT s.id FROM SubTaskSetting s JOIN Task t ON t.id=s.task_id WHERE t.profile_id=? AND t.id=? AND s.deleted_at IS NULL ORDER BY s.order_index,s.id",String.valueOf(profile),String.valueOf(tid));
+        if(rows.length()!=originals.size()||rows.length()>=100)throw new IllegalStateException("native_subtask_templates_mismatch");
+        Set<Long> ids=new HashSet<>();for(int i=0;i<rows.length();i++)ids.add(rows.getJSONObject(i).getLong("id"));List<Object> out=new ArrayList<>();
+        for(Object s:originals){
+            long id=n(field(s,"a"));if(n(field(s,"b"))!=tid||!ids.remove(id))throw new IllegalStateException("native_subtask_template_mismatch");
+            if(field(s,"h")==null){Object rew=call(repo("hv9"),"u",ts("iv9",long.class),field(c("iv9"),"u"),id);if(rew!=null)s=call(c("tfb"),"a",ts("tfb",long.class,long.class,String.class,String.class,long.class,"xfb",List.class,"rt9",int.class),s,0L,0L,null,null,0L,null,null,rew,127);}
+            out.add(s);
+        }
+        return out;
+    }
+    private static Object subtaskCopy(Object old,String title,String desc)throws Exception{
+        return call(c("tfb"),"a",ts("tfb",long.class,long.class,String.class,String.class,long.class,"xfb",List.class,"rt9",int.class),old,0L,0L,title,desc,0L,null,null,null,255 & ~(4|8));
+    }
+    private static JSONArray subtaskTemplateRows(Context ctx,long profile,long tid)throws Exception{
+        return query(ctx,"SELECT s.id AS subtask_setting_id,s.title,s.description,s.order_index FROM SubTaskSetting s JOIN Task t ON t.id=s.task_id WHERE t.profile_id=? AND t.id=? AND s.deleted_at IS NULL ORDER BY s.order_index,s.id",String.valueOf(profile),String.valueOf(tid));
+    }
+    private static String childRewardState(Context ctx,long profile,long tid)throws Exception{
+        JSONArray count=query(ctx,"SELECT COUNT(*) AS n FROM RewardSource rs JOIN SubTaskSetting s ON s.id=rs.source_id JOIN Task t ON t.id=s.task_id JOIN Reward r ON r.reward_source_id=rs.id WHERE rs.source_type='SUBTASK' AND t.profile_id=? AND t.id=?",String.valueOf(profile),String.valueOf(tid));
+        if(count.length()!=1||count.getJSONObject(0).getLong("n")>100)throw new IllegalStateException("subtask_rewards_require_native_editor");
+        JSONArray state=query(ctx,"SELECT rs.id AS source_row_id,rs.source_id,r.id AS reward_id,r.reward_type,r.item_id,r.attribute_id,r.quantity,r.quantity_variance FROM RewardSource rs JOIN SubTaskSetting s ON s.id=rs.source_id JOIN Task t ON t.id=s.task_id JOIN Reward r ON r.reward_source_id=rs.id WHERE rs.source_type='SUBTASK' AND t.profile_id=? AND t.id=? ORDER BY rs.id,r.id",String.valueOf(profile),String.valueOf(tid));
+        if(state.length()!=count.getJSONObject(0).getLong("n"))throw new IllegalStateException("subtask_rewards_unavailable");return state.toString();
+    }
+    private static JSONObject editSubtask(Context ctx,long profile,JSONObject p,boolean creating)throws Exception{
+        long tid=parseId(p,"id"),pid=parseId(p,"period_id"),requested=creating?0:parseId(p,"subtask_setting_id");Object r=repo("ypb");
+        if(p.has("rewards"))return error("subtask_reward_edit_not_supported");
+        if(!creating&&!p.has("title")&&!p.has("description"))return error("subtask_fields_required");
+        final JSONObject[] result=new JSONObject[1];
+        Object callback=Proxy.newProxyInstance(c("t55").getClassLoader(),new Class<?>[]{c("t55")},(o,m,args)->{
+            if(!"f".equals(m.getName()))return callbackObjectMethod(o,m,args,"Subtask edit transaction");
+            if(args==null||args.length!=1||args[0]==null||NativeUlives.profile()!=profile)throw new IllegalStateException("profile_or_transaction_changed");
+            Object task=requirePendingTask(ctx,profile,tid,pid);if(field(task,"y")!=null)throw new IllegalArgumentException("counted_task_editor_not_supported");
+            String history=taskHistoricalState(ctx,profile,tid),rewards=childRewardState(ctx,profile,tid);
+            JSONArray before=subtaskTemplateRows(ctx,profile,tid);
+            List<Object> want=templates(ctx,profile,tid,r);if(want.size()>=60&&creating)throw new IllegalArgumentException("too_many_subtasks");
+            String title=null,desc=null;Set<Long> oldIds=new HashSet<>();Map<Long,JSONObject> beforeMap=new HashMap<>();boolean found=false;
+            for(int i=0;i<before.length();i++){JSONObject v=before.getJSONObject(i);beforeMap.put(v.getLong("subtask_setting_id"),v);}
+            for(int i=0;i<want.size();i++){
+                Object old=want.get(i);long oid=n(field(old,"a"));oldIds.add(oid);
+                if(!creating&&oid==requested){
+                    found=true;if(query(ctx,"SELECT id FROM SubTaskPeriod WHERE task_period_id=? AND subtask_setting_id=? AND removed_at IS NULL AND status='PENDING'",String.valueOf(pid),String.valueOf(requested)).length()!=1)throw new IllegalArgumentException("subtask_not_pending");
+                    title=text(p,"title",(String)field(old,"c"),200);desc=text(p,"description",(String)field(old,"d"),2000);want.set(i,subtaskCopy(old,title,desc));
+                }
+            }
+            if(creating){title=text(p,"title",null,200);desc=text(p,"description",null,2000);if(title==null)throw new IllegalArgumentException("title_required");want.add(create("tfb",ts(long.class,long.class,String.class,String.class,long.class,"xfb",List.class,"rt9"),-1L,tid,title,desc,0L,null,Collections.emptyList(),null));}
+            else if(!found)throw new IllegalArgumentException("subtask_not_found");
+            if(NativeUlives.profile()!=profile)throw new IllegalStateException("profile_changed");requirePendingTask(ctx,profile,tid,pid);
+            Object tx=create("tz9",ts(Object.class,Object.class,Object.class,int.class),r,task,want,19);
+            call(tx,"f",ts(Object.class),args[0]); // pass the actual native transaction context, not a fabricated value
+            requirePendingTask(ctx,profile,tid,pid);
+            if(!history.equals(taskHistoricalState(ctx,profile,tid))||!rewards.equals(childRewardState(ctx,profile,tid)))throw new IllegalStateException("subtask_history_or_rewards_changed");
+            JSONArray after=subtaskTemplateRows(ctx,profile,tid);if(after.length()!=want.size())throw new IllegalStateException("subtask_edit_not_verified");
+            int matched=0;long savedId=0;Set<Long> retained=new HashSet<>();
+            for(int i=0;i<after.length();i++){
+                JSONObject obj=after.getJSONObject(i);long aid=obj.getLong("subtask_setting_id");
+                if(oldIds.contains(aid))retained.add(aid);
+                if((creating&&!oldIds.contains(aid))||(!creating&&aid==requested)){savedId=aid;if(title.equals(obj.getString("title"))&&Objects.equals(desc,nullable(obj,"description")))matched++;}
+                else{
+                    JSONObject prior=beforeMap.get(aid);
+                    if(prior==null||!prior.getString("title").equals(obj.getString("title"))||!Objects.equals(nullable(prior,"description"),nullable(obj,"description"))||prior.getLong("order_index")!=obj.getLong("order_index"))throw new IllegalStateException("unrelated_subtask_changed");
+                }
+            }
+            if(matched!=1||savedId<=0||!retained.equals(oldIds))throw new IllegalStateException("subtask_edit_not_verified");
+            JSONArray period=query(ctx,"SELECT sp.id,COALESCE(sp.title_snapshot,s.title) AS title FROM SubTaskPeriod sp JOIN SubTaskSetting s ON s.id=sp.subtask_setting_id WHERE sp.task_period_id=? AND s.task_id=? AND s.id=? AND s.deleted_at IS NULL AND sp.removed_at IS NULL AND sp.status='PENDING'",String.valueOf(pid),String.valueOf(tid),String.valueOf(savedId));
+            if(period.length()!=1||!title.equals(period.getJSONObject(0).getString("title")))throw new IllegalStateException("subtask_period_snapshot_not_verified");
+            result[0]=id(tid).put("subtask_setting_id",String.valueOf(savedId)).put("period_id",String.valueOf(pid)).put("subtask_period_id",String.valueOf(period.getJSONObject(0).getLong("id"))).put("subtasks",after);
+            return field(c("bsd"),"a");
+        });
+        call(call(r,"O",ts()),"z",ts("t55"),callback);call(r,"u0",ts(long.class,String.class),tid,"Bridge subtask edit");
+        if(result[0]==null||!subtaskTemplateRows(ctx,profile,tid).toString().equals(result[0].getJSONArray("subtasks").toString()))return error("subtask_edit_not_verified");
+        return result[0];
+    }
+    private static String stableReflectionId(long profile,long tid,long pid){
+        return UUID.nameUUIDFromBytes(("ulives-task-reflection-v2:"+profile+":"+tid+":"+pid).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+    private static JSONObject savePeriodReflection(Context ctx,long profile,long tid,long pid,String title,String content,Long mood)throws Exception{
+        if(NativeUlives.profile()!=profile)throw new IllegalStateException("profile_changed");
+        String prof=String.valueOf(profile),task=String.valueOf(tid),period=String.valueOf(pid),stable=stableReflectionId(profile,tid,pid);
+        JSONArray rows=query(ctx,"SELECT p.completed_time FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND p.id=? AND p.status='COMPLETED' AND p.completed_time IS NOT NULL",prof,task,period);
+        if(rows.length()!=1)return error("completed_period_required");
+        long completed=rows.getJSONObject(0).getLong("completed_time");
+        JSONArray receipt=query(ctx,"SELECT primary_note_id FROM NoteSaveReceipt WHERE profile_id=? AND command_id=?",prof,stable+"-reflection");
+        if(receipt.length()>1)return error("reflection_receipt_unverified");
+        if(receipt.length()==0){
+            JSONArray after=query(ctx,"SELECT MIN(p.completed_time) AS next_time FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND p.status='COMPLETED' AND p.completed_time>?",prof,task,String.valueOf(completed));
+            if(after.length()!=1)return error("reflection_history_unverified");
+            String stop=after.getJSONObject(0).isNull("next_time")?String.valueOf(Long.MAX_VALUE):String.valueOf(after.getJSONObject(0).getLong("next_time"));
+            if(query(ctx,"SELECT id FROM Note WHERE profile_id=? AND related_type='TASK' AND related_id=? AND created_at>=? AND created_at<? LIMIT 1",prof,task,String.valueOf(completed),stop).length()!=0)
+                return error("possible_existing_reflection_requires_review");
+        }
+        JSONObject note=saveTaskReflection(ctx,profile,tid,title,stable,content,mood);
+        return note.put("period_id",period);
+    }
+    private static JSONObject subtaskBatchReadback(Context ctx,long profile,long tid,long pid,Set<Long> wanted,JSONArray done,JSONArray already,String code,Long failed)throws Exception{
+        if(NativeUlives.profile()!=profile)return id(tid).put("error","profile_changed").put("completed_ids",done).put("already_completed_ids",already);
+        JSONArray states=new JSONArray(),remaining=new JSONArray();
+        for(long sid:wanted){
+            JSONArray rows=query(ctx,"SELECT sp.status FROM SubTaskPeriod sp JOIN SubTaskSetting s ON s.id=sp.subtask_setting_id JOIN TaskPeriod tp ON tp.id=sp.task_period_id JOIN Task t ON t.id=tp.task_id WHERE t.profile_id=? AND t.id=? AND tp.id=? AND sp.id=? AND s.task_id=t.id AND sp.removed_at IS NULL AND s.deleted_at IS NULL",String.valueOf(profile),String.valueOf(tid),String.valueOf(pid),String.valueOf(sid));
+            String state=rows.length()==1?rows.getJSONObject(0).getString("status"):"unknown";states.put(new JSONObject().put("subtask_period_id",String.valueOf(sid)).put("status",state));if("PENDING".equals(state))remaining.put(String.valueOf(sid));
+        }
+        JSONArray parent=query(ctx,"SELECT p.status FROM TaskPeriod p JOIN Task t ON t.id=p.task_id WHERE t.profile_id=? AND t.id=? AND p.id=?",String.valueOf(profile),String.valueOf(tid),String.valueOf(pid));
+        JSONObject out=id(tid).put("period_id",String.valueOf(pid)).put("completed_ids",done).put("already_completed_ids",already).put("remaining_ids",remaining).put("states",states).put("parent_completed",parent.length()==1&&"COMPLETED".equals(parent.getJSONObject(0).getString("status")));
+        if(code!=null)out.put("error",code);if(failed!=null)out.put("failed_id",String.valueOf(failed));return out;
+    }
+    private static JSONObject completeSubtasksBatch(Context ctx,long profile,JSONObject p,String requestId)throws Exception{
+        long tid=parseId(p,"id"),pid=parseId(p,"period_id");requirePendingTask(ctx,profile,tid,pid);
+        JSONArray ids=p.getJSONArray("subtask_period_ids");if(ids.length()<1||ids.length()>30)return error("invalid_batch_size");
+        LinkedHashSet<Long> wanted=new LinkedHashSet<>();Map<Long,String> prior=new LinkedHashMap<>();String pt=String.valueOf(pid),tt=String.valueOf(tid);
+        for(int i=0;i<ids.length();i++){
+            if(!(ids.get(i) instanceof String))return error("invalid_subtask_id");
+            long sid=parseId(new JSONObject().put("sid",ids.get(i)),"sid");if(!wanted.add(sid))return error("duplicate_subtask_id");
+            JSONArray rows=query(ctx,"SELECT sp.status FROM SubTaskPeriod sp JOIN SubTaskSetting s ON s.id=sp.subtask_setting_id JOIN TaskPeriod tp ON tp.id=sp.task_period_id JOIN Task t ON t.id=tp.task_id WHERE t.profile_id=? AND t.id=? AND tp.id=? AND sp.id=? AND s.task_id=t.id AND sp.removed_at IS NULL AND s.deleted_at IS NULL",String.valueOf(profile),tt,pt,String.valueOf(sid));
+            if(rows.length()!=1)return error("subtask_not_found");String s=rows.getJSONObject(0).getString("status");if(!"PENDING".equals(s)&&!"COMPLETED".equals(s))return error("subtask_not_pending");prior.put(sid,s);
+        }
+        String reflection=reflectionText(p);Long mood=reflectionMood(ctx,profile,p);if(mood!=null&&reflection==null)return error("reflection_text_required");
+        JSONArray done=new JSONArray(),already=new JSONArray();boolean parent=false;
+        for(long sid:wanted){
+            if("COMPLETED".equals(prior.get(sid))){already.put(String.valueOf(sid));continue;}
+            if(parent)return subtaskBatchReadback(ctx,profile,tid,pid,wanted,done,already,"parent_completed_before_batch_end",sid);
+            if(NativeUlives.profile()!=profile)return id(tid).put("error","profile_changed").put("completed_ids",done).put("already_completed_ids",already);
+            try{
+                JSONObject one=execute(ctx,profile,"subtasks.complete",id(tid).put("period_id",pt).put("subtask_period_id",String.valueOf(sid)),requestId);
+                if(one.has("error")||!one.optBoolean("completed",false))return subtaskBatchReadback(ctx,profile,tid,pid,wanted,done,already,"batch_partial",sid);
+                done.put(String.valueOf(sid));parent=one.optBoolean("parent_completed",false);
+            }catch(Throwable e){if(NativeUlives.profile()!=profile)return id(tid).put("error","profile_changed").put("completed_ids",done).put("already_completed_ids",already);return subtaskBatchReadback(ctx,profile,tid,pid,wanted,done,already,"batch_partial_or_verification_required",sid);}
+        }
+        JSONObject out=subtaskBatchReadback(ctx,profile,tid,pid,wanted,done,already,null,null);
+        if(out.optBoolean("parent_completed",false)){
+            JSONObject task=row(ctx,"Task",profile,tid);
+            if(reflection!=null){try{JSONObject note=savePeriodReflection(ctx,profile,tid,pid,task.getString("title"),reflection,mood);if(note.has("error"))out.put("error",note.getString("error"));else out.put("note_id",note.getString("note_id"));}catch(Throwable e){out.put("error","completed_but_reflection_not_verified");}}
+            else out.put("reflection_requested",query(ctx,"SELECT id FROM Task WHERE id=? AND profile_id=? AND needs_reflection=1",tt,String.valueOf(profile)).length()==1);
+        } else if(reflection!=null)out.put("reflection_state","not_saved_parent_pending");
+        return out;
     }
     static JSONObject execute(Context ctx,long profile,String op,JSONObject p,String requestId)throws Exception{
         if(profile!=profile())return error("active_profile_changed");
@@ -583,6 +834,7 @@ final class NativeUlives {
             case "backup.media_start": return NativeBackup.execute(ctx,profile,op,p,requestId);
             case "images.list":
             case "images.preview":
+            case "images.snapshot":
             case "images.attach":
                 return ImagesHelper.execute(ctx,profile,op,p,(targetId,safeRef)->attributeSave(ctx,profile,new JSONObject().put("id",String.valueOf(targetId)).put("icon",safeRef),true));
             case "entities.delete_preview": return deletionPreview(ctx,profile,p.getString("kind"),parseId(p,"id"));
@@ -606,6 +858,7 @@ final class NativeUlives {
             case "categories.achievement_create": return achievementCategoryCreate(ctx,profile,p);
             case "categories.achievement_create_batch": return achievementCategoryBatch(ctx,profile,p);
             case "achievements.create_batch": return achievementCreateBatch(ctx,profile,p,requestId);
+            case "attributes.dependencies": return AttributeDependencies.execute(ctx,profile,p);
             case "attributes.list": {
                 JSONArray models=query(ctx,"SELECT id,name AS title,is_default,model_kind,prevent_negative_experience,per_level_gradients_json AS internal_config FROM LevelModel WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId);
                 for(int i=0;i<models.length();i++){JSONObject model=models.getJSONObject(i);String nativeConfig=nullable(model,"internal_config");model.remove("internal_config");if(model.optInt("model_kind")==1){try{Object bounds=call(c("kw8"),"c",ts(String.class),nativeConfig);model.put("minimum",n(field(bounds,"a"))).put("maximum",n(field(bounds,"b")));}catch(Throwable ignored){}}}
@@ -615,6 +868,15 @@ final class NativeUlives {
             }
             case "attributes.create": if(p.has("icon")&&!ImagesHelper.plainIcon(p.getString("icon")))return error("use_images_attach_for_icons");return attributeSave(ctx,profile,p,false);
             case "attributes.update": if(p.has("icon")&&!ImagesHelper.plainIcon(p.getString("icon")))return error("use_images_attach_for_icons");return attributeSave(ctx,profile,p,true);
+            case "inventory.normalize_negative":
+            case "categories.shop_info":
+            case "categories.shop_group_info":
+            case "categories.shop_update":
+            case "categories.shop_group_update":
+            case "categories.shop_delete":
+            case "categories.shop_group_delete": return ShopModule.execute(ctx,profile,op,p);
+            case "shop.effects_list":
+            case "shop.effect_edit": return ShopEffects.execute(ctx,profile,op,p);
             case "inventory.adjust": return adjustInventory(ctx,profile,p);
             case "achievements.complete": return completeAchievement(ctx,profile,p);
             case "inventory.list":
@@ -637,6 +899,8 @@ final class NativeUlives {
             case "shop.list":
                 return new JSONObject().put("items",query(ctx,"SELECT id,name AS title,description,list_id FROM Item WHERE profile_id=? ORDER BY id DESC LIMIT 100",profileId))
                   .put("offers",query(ctx,"SELECT a.id,a.name AS title,a.description, i.item_id AS cost_item_id,i.quantity AS price,o.item_id AS reward_item_id FROM AcquisitionPath a LEFT JOIN InputGroupItem i ON a.input_group_id=i.group_id LEFT JOIN OutputGroup g ON g.acquisition_path_id=a.id LEFT JOIN PathOutput o ON o.output_group_id=g.id WHERE a.profile_id=? AND a.path_type='SHOP' ORDER BY a.id DESC LIMIT 100",profileId));
+            case "tasks.schedule_get": return scheduleRead(ctx,profile,p);
+            case "tasks.schedule_set": return scheduleSet(ctx,profile,p);
             case "tasks.create": {
                 String title=text(p,"title",null,200),desc=text(p,"description",null,2000);
                 if(title==null)return error("title_required");
@@ -658,6 +922,9 @@ final class NativeUlives {
                 call(r,"u0",ts(long.class,String.class),id,"Bridge update");
                 verify(ctx,"Task",profile,id,title,desc);return id(id);
             }
+            case "subtasks.create": return editSubtask(ctx,profile,p,true);
+            case "subtasks.update": return editSubtask(ctx,profile,p,false);
+            case "subtasks.complete_batch": return completeSubtasksBatch(ctx,profile,p,requestId);
             case "subtasks.list": {
                 long taskId=parseId(p,"id");row(ctx,"Task",profile,taskId);Object r=repo("ypb"),task=call(r,"U",ts(long.class,boolean.class),taskId,true);
                 if(task==null||n(field(task,"b"))!=profile)return error("not_found");Object period=field(task,"r");if(period==null)return error("no_active_period");long pid=n(field(period,"a"));
@@ -672,6 +939,7 @@ final class NativeUlives {
                 JSONArray valid=query(ctx,"SELECT sp.status,tp.status AS parent_status,t.status AS task_status,t.needs_reflection FROM SubTaskPeriod sp JOIN SubTaskSetting s ON s.id=sp.subtask_setting_id JOIN TaskPeriod tp ON tp.id=sp.task_period_id JOIN Task t ON t.id=tp.task_id WHERE t.id=? AND t.profile_id=? AND tp.id=? AND sp.id=? AND s.task_id=t.id AND sp.removed_at IS NULL AND s.deleted_at IS NULL",tid,prof,spid,ssid);
                 if(valid.length()!=1)return error("subtask_not_found");JSONObject prior=valid.getJSONObject(0);
                 if(!"PENDING".equals(prior.getString("status"))||!"PENDING".equals(prior.getString("parent_status"))||!"ACTIVE".equals(prior.getString("task_status")))return error("subtask_not_pending");
+                if(NativeUlives.profile()!=profile)return error("profile_changed");requirePendingTask(ctx,profile,taskId,pid);
                 Object response=call(c("ypb"),"d",ts("ypb",long.class),r,sid);
                 JSONArray after=query(ctx,"SELECT sp.status,tp.status AS parent_status FROM SubTaskPeriod sp JOIN TaskPeriod tp ON tp.id=sp.task_period_id WHERE sp.id=? AND tp.id=? AND tp.task_id=?",ssid,spid,tid);
                 if(!Boolean.TRUE.equals(call(response,"a",ts()))||after.length()!=1||!"COMPLETED".equals(after.getJSONObject(0).getString("status")))return error("subtask_completion_not_verified");
@@ -679,12 +947,12 @@ final class NativeUlives {
                 return id(taskId).put("period_id",spid).put("subtask_period_id",ssid).put("completed",true).put("parent_completed",parentCompleted).put("reflection_requested",parentCompleted&&prior.optInt("needs_reflection",0)==1);
             }
             case "moods.list":
-                return new JSONObject().put("moods",query(ctx,"SELECT m.id,m.name_override,m.built_in_key,m.icon_override,g.name_override AS group_name FROM MoodOption m JOIN MoodGroup g ON g.id=m.group_id AND g.profile_id=m.profile_id WHERE m.profile_id=? AND m.is_archived=0 AND g.is_archived=0",profileId));
+                return new JSONObject().put("moods",query(ctx,"SELECT m.id,m.group_id,m.name_override,m.built_in_key,m.fallback_built_in_key,m.icon_override,m.color,m.is_group_default,g.name_override AS group_name,g.built_in_key AS group_key,g.fallback_built_in_key AS group_fallback_key,g.is_profile_default FROM MoodOption m JOIN MoodGroup g ON g.id=m.group_id AND g.profile_id=m.profile_id WHERE m.profile_id=? AND m.is_archived=0 AND g.is_archived=0 ORDER BY g.order_index,g.id,m.order_index,m.id LIMIT 100",profileId));
             case "tasks.reflect": {
                 long taskId=parseId(p,"id");JSONObject existing=row(ctx,"Task",profile,taskId);
                 String note=reflectionText(p);if(note==null)return error("reflection_text_required");
-                if(p.has("period_id")&&query(ctx,"SELECT id FROM TaskPeriod WHERE id=? AND task_id=? AND status='COMPLETED'",String.valueOf(parseId(p,"period_id")),String.valueOf(taskId)).length()!=1)return error("period_not_completed");
-                return saveTaskReflection(ctx,profile,taskId,existing.getString("title"),requestId,note,reflectionMood(ctx,profile,p));
+                if(!p.has("period_id"))return error("completed_period_id_required");
+                return savePeriodReflection(ctx,profile,taskId,parseId(p,"period_id"),existing.getString("title"),note,reflectionMood(ctx,profile,p));
             }
             case "tasks.complete": {
                 long taskId=parseId(p,"id");Object r=repo("ypb");JSONObject existing=row(ctx,"Task",profile,taskId);Object task=call(r,"U",ts(long.class,boolean.class),taskId,true);
@@ -703,7 +971,7 @@ final class NativeUlives {
                 JSONArray after=query(ctx,"SELECT status FROM TaskPeriod WHERE id=? AND task_id=?",String.valueOf(pid),String.valueOf(taskId));
                 if(after.length()!=1||!"COMPLETED".equals(after.getJSONObject(0).getString("status")))return error("completion_not_verified");
                 JSONObject out=id(taskId).put("period_id",String.valueOf(pid)).put("completed",true);
-                if(reflection!=null){try{JSONObject note=saveTaskReflection(ctx,profile,taskId,existing.getString("title"),requestId,reflection,mood);out.put("note_id",note.getString("note_id"));}catch(Throwable e){return out.put("error","completed_but_reflection_not_verified");}}
+                if(reflection!=null){try{JSONObject note=savePeriodReflection(ctx,profile,taskId,pid,existing.getString("title"),reflection,mood);if(note.has("error"))out.put("error",note.getString("error"));else out.put("note_id",note.getString("note_id"));}catch(Throwable e){return out.put("error","completed_but_reflection_not_verified");}}
                 return out;
             }
             case "achievements.create":{
