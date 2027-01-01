@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.3.0-dev.1
+## 0.3.1-dev.1
 
-Signed experimental update for ULives 1.14.6. Existing key and pairing preserved. Adds signed reward definitions, subtask completion, dictated reflections, checked deletion, inventory adjustments, groups, attribute models/ranges, image thumbnails/attachments and native backup controls. New operations need device testing; profile avatar and heterogeneous Pomodoro are not implemented. Back up before patching. Select only ULives personal HTTPS bridge.
+Signed experimental fix for ULives 1.14.6. Preserves pairing and signing key. Adds achievement categories, repair of an existing achievement, native list verification, and local seven-day diagnostics with no credentials or user content. Runtime validation still required; previously created achievement is not duplicated. Use only ULives personal HTTPS bridge.
