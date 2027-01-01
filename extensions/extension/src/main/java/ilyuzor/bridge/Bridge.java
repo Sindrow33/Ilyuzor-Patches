@@ -1,7 +1,13 @@
 package ilyuzor.bridge;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.res.Configuration;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -111,28 +117,42 @@ public final class Bridge {
             manager.addDynamicShortcuts(Collections.singletonList(s));
         }catch(Throwable ignored){}
     }
+    private static int dp(Activity a,int value){return (int)(a.getResources().getDisplayMetrics().density*value+0.5f);}
+    private static GradientDrawable surface(int color,int stroke,int radius){
+        GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(radius);if(stroke!=0)d.setStroke(1,stroke);return d;
+    }
+    private static TextView label(Activity a,String value,int color,int size){TextView v=new TextView(a);v.setText(value);v.setTextColor(color);v.setTextSize(size);return v;}
+    private static Button button(Activity a,String value,int fg,int bg){Button b=new Button(a);b.setText(value);b.setAllCaps(false);b.setTextColor(fg);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setTextSize(15);b.setBackground(surface(bg,0,dp(a,14)));return b;}
     private static void show(Activity a){
         if(showing||a.isFinishing()||a.isDestroyed())return;showing=true;
-        LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);
-        int p=(int)(18*a.getResources().getDisplayMetrics().density);body.setPadding(p,p,p,p);
-        TextView info=new TextView(a);info.setText("Личный защищённый мост. Работает только при открытом ULives.\n"+status+"\nВставь код подключения из своей закрытой страницы. Профиль будет закреплён за подключением.");
-        body.addView(info);
-        EditText token=new EditText(a);token.setHint("Код подключения JSON");token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);token.setSingleLine(false);body.addView(token,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
-        AlertDialog d=new AlertDialog.Builder(a).setTitle("Лотос · ULives").setView(body)
-            .setPositiveButton("Подключить",null).setNeutralButton("Отключить",(x,y)->{paused=true;config=null;prefs(a).edit().remove("connection").apply();status="Disconnected";})
-            .setNegativeButton("Позже",null).create();
-        d.setOnDismissListener(x->showing=false);d.show();
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            String value=token.getText().toString(); token.setText("");paused=true;
+        String theme=NativeUlives.themeMode();
+        boolean dark="DARK".equals(theme)||(!"LIGHT".equals(theme)&&(a.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES);
+        int bg=Color.parseColor(dark?"#23232B":"#F7F7FC"),fg=Color.parseColor(dark?"#F1F1F7":"#20212C"),muted=Color.parseColor(dark?"#B8BACB":"#63677B"),accent=Color.parseColor(dark?"#A7AFFF":"#6F7CF6"),fieldColor=Color.parseColor(dark?"#30313B":"#FFFFFF"),outline=Color.parseColor(dark?"#46485A":"#DADDEB");
+        Dialog d=new Dialog(a);d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(a,22),dp(a,22),dp(a,22),dp(a,18));body.setBackground(surface(bg,0,dp(a,24)));
+        TextView title=label(a,"Лотос · ULives",fg,22);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);body.addView(title);
+        TextView info=label(a,config==null?"Подключение не настроено. Вставь код из закрытой страницы.":"Подключение сохранено. Можно оставить код без изменений.",muted,14);
+        LinearLayout.LayoutParams textParams=new LinearLayout.LayoutParams(-1,-2);textParams.topMargin=dp(a,12);body.addView(info,textParams);
+        TextView state=label(a,status,accent,13);LinearLayout.LayoutParams stateParams=new LinearLayout.LayoutParams(-1,-2);stateParams.topMargin=dp(a,8);body.addView(state,stateParams);
+        EditText token=new EditText(a);token.setTextColor(fg);token.setHintTextColor(muted);token.setHint("Код подключения JSON");token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);token.setSingleLine(false);token.setMaxLines(5);token.setPadding(dp(a,14),dp(a,10),dp(a,14),dp(a,10));token.setBackground(surface(fieldColor,outline,dp(a,16)));
+        LinearLayout.LayoutParams inputParams=new LinearLayout.LayoutParams(-1,-2);inputParams.topMargin=dp(a,16);body.addView(token,inputParams);
+        Button save=button(a,config==null?"Подключить":"Сохранить новый код",Color.WHITE,dark?Color.parseColor("#565FCE"):accent);
+        LinearLayout.LayoutParams buttonParams=new LinearLayout.LayoutParams(-1,dp(a,48));buttonParams.topMargin=dp(a,16);body.addView(save,buttonParams);
+        LinearLayout actions=new LinearLayout(a);actions.setGravity(Gravity.END);actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button later=button(a,"Закрыть",accent,bg);actions.addView(later,new LinearLayout.LayoutParams(0,dp(a,44),1));later.setOnClickListener(v->d.dismiss());
+        if(config!=null){Button disconnect=button(a,"Отключить",muted,bg);actions.addView(disconnect,new LinearLayout.LayoutParams(0,dp(a,44),1));disconnect.setOnClickListener(v->{paused=true;config=null;prefs(a).edit().remove("connection").apply();status="Disconnected";d.dismiss();});}
+        body.addView(actions);android.widget.ScrollView scroll=new android.widget.ScrollView(a);scroll.setFillViewport(false);scroll.addView(body);d.setContentView(scroll);
+        d.setOnDismissListener(x->showing=false);d.show();Window window=d.getWindow();if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.setLayout(Math.min(a.getResources().getDisplayMetrics().widthPixels-dp(a,32),dp(a,440)),WindowManager.LayoutParams.WRAP_CONTENT);window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);}
+        save.setOnClickListener(v->{
+            String value=token.getText().toString();if(value.trim().isEmpty()){info.setText("Вставь код подключения или закрой окно.");return;}
+            token.setText("");paused=true;save.setEnabled(false);
             WORK.execute(()->{
                 try {
-                    long profile=NativeUlives.profile();
-                    JSONObject j=new JSONObject(value);j.put("profile",profile);
-                    Config next=new Config(j,profile);
-                    prefs(a).edit().putString("connection",encrypt(j.toString())).apply();
+                    long profile=NativeUlives.profile();JSONObject j=new JSONObject(value);j.put("profile",profile);Config next=new Config(j,profile);
+                    if(!prefs(a).edit().putString("connection",encrypt(j.toString())).commit())throw new IllegalStateException("connection not saved");
                     config=next;paused=false;status="Connected • awaiting verification";
                     MAIN.post(()->{d.dismiss();Toast.makeText(a,"Лотос подключается к твоему профилю",Toast.LENGTH_SHORT).show();});
-                }catch(Throwable ex){paused=false;status="Connection not saved";MAIN.post(()->info.setText("Не удалось подключиться. Проверь код и выбранный профиль."));}
+                }catch(Throwable ex){paused=false;status="Connection not saved";MAIN.post(()->{info.setText("Не удалось подключиться. Проверь код и выбранный профиль.");save.setEnabled(true);});}
             });
         });
     }

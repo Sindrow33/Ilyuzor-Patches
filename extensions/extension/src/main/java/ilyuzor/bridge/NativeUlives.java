@@ -34,6 +34,9 @@ final class NativeUlives {
     static long profile() throws Exception {
         return ((Number)call(repo("b59"),"i",ts())).longValue();
     }
+    static String themeMode(){
+        try{return (String)call(field(field(repo("n51"),"a"),"a"),"h",ts(String.class,String.class),"themeMode","SYSTEM");}catch(Throwable ignored){return "SYSTEM";}
+    }
     static boolean ready() {
         try {
             return profile()>0 && repo("ypb")!=null && repo("ys")!=null && repo("gi6")!=null;
