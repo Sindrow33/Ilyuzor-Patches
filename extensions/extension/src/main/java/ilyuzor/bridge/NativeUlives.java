@@ -1,8 +1,6 @@
 package ilyuzor.bridge;
 
 import android.content.Context;
-import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.lang.reflect.*;
@@ -53,25 +51,69 @@ final class NativeUlives {
         String s=p.getString(name);if(s.length()>max||("title".equals(name)&&s.trim().isEmpty()))throw new IllegalArgumentException("Invalid text");
         return "title".equals(name)?s.trim():s;
     }
-    private static JSONArray query(Context ctx,String sql,String...args)throws Exception{
-        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(ctx.getDatabasePath("ulives.db").getPath(),null,SQLiteDatabase.OPEN_READONLY);
-            Cursor cursor=db.rawQuery(sql,args)){
+    /**
+     * All bridge reads must use the app's own pooled SQL driver. A second Android SQLite
+     * connection to its bundled SQLite WAL caused process-level native SIGBUS failures.
+     * This method only receives constant read-only SQL from bridge code, never remote SQL.
+     */
+    static JSONArray query(Context ctx,String sql,String...args)throws Exception{
+        if(sql==null||!sql.trim().startsWith("SELECT ")||sql.indexOf(';')>=0)
+            throw new IllegalArgumentException("bridge_query_must_be_read_only");
+        Object repository=repo("ys"),db=call(repository,"q",ts());
+        // SQLDelight queries from the same existing application database/connection pool.
+        Object queryGroup=field(field(db,"q"),"t"),driver=field(queryGroup,"q");
+        Class<?> fn=c("t55"), nativeType=c("androidx.sqlite.driver.bundled.BundledSQLiteStatementKt");
+        if(!c("s4b").isInstance(driver))throw new IllegalStateException("native_sql_driver_unavailable");
+        Method columnName=nativeType.getDeclaredMethod("nativeGetColumnName",long.class,int.class);
+        columnName.setAccessible(true);
+        Method columnCount=nativeType.getMethod("nativeGetColumnCount",long.class);
+        Method columnType=nativeType.getMethod("nativeGetColumnType",long.class,int.class);
+        Object mapper=Proxy.newProxyInstance(fn.getClassLoader(),new Class<?>[]{fn},(self,m,values)->{
+            if(!"f".equals(m.getName()))return callbackObjectMethod(self,m,values,"Read-only bridge mapper");
+            Object cursor=values[0],statement=field(cursor,"a");
+            // Column metadata and types are read from the same native statement while the
+            // SQLDelight driver owns it; the bridge does not close or retain the statement.
+            call(statement,"j",ts());
+            long pointer=n(field(statement,"q"));
+            int columns=((Number)columnCount.invoke(null,pointer)).intValue();
+            if(columns<0||columns>100)throw new IllegalStateException("unsupported_column_count");
+            String[] names=new String[columns];
+            for(int i=0;i<columns;i++)names[i]=(String)columnName.invoke(null,pointer,i);
             JSONArray rows=new JSONArray();
-            while(cursor.moveToNext()&&rows.length()<100){
+            while(rows.length()<100&&Boolean.TRUE.equals(call(call(cursor,"e",ts()),"getValue",ts()))){
                 JSONObject row=new JSONObject();
-                for(int i=0;i<cursor.getColumnCount();i++){
-                    String k=cursor.getColumnName(i);
-                    if(cursor.isNull(i))row.put(k,JSONObject.NULL);
-                    else if(cursor.getType(i)==Cursor.FIELD_TYPE_INTEGER)row.put(k,cursor.getLong(i));
-                    else if(cursor.getType(i)==Cursor.FIELD_TYPE_FLOAT)row.put(k,cursor.getDouble(i));
-                    else row.put(k,cursor.getString(i));
+                for(int i=0;i<columns;i++){
+                    int type=((Number)columnType.invoke(null,pointer,i)).intValue();
+                    Object value;
+                    switch(type){
+                        case 5: value=JSONObject.NULL;break;
+                        case 1: value=call(cursor,"c",ts(int.class),i);break;
+                        case 2: value=call(cursor,"b",ts(int.class),i);break;
+                        case 3: value=call(cursor,"d",ts(int.class),i);break;
+                        default: throw new IllegalStateException("unsupported_column_type");
+                    }
+                    row.put(names[i],value==null?JSONObject.NULL:value);
                 }
-                // Refuse to return arbitrarily large personal data.
                 if(rows.toString().length()+row.toString().length()>30000)break;
                 rows.put(row);
             }
-            return rows;
-        }
+            return create("x99",ts(Object.class),rows);
+        });
+        Object binder=Proxy.newProxyInstance(fn.getClassLoader(),new Class<?>[]{fn},(self,m,values)->{
+            if(!"f".equals(m.getName()))return callbackObjectMethod(self,m,values,"Read-only bridge binder");
+            for(int i=0;i<args.length;i++)call(values[0],"b",ts(int.class,String.class),i,args[i]);
+            return field(c("bsd"),"a");
+        });
+        Object answer=call(driver,"R",ts(Integer.class,String.class,"t55",int.class,"t55"),null,sql,mapper,args.length,binder);
+        Object result=call(answer,"getValue",ts());
+        if(!(result instanceof JSONArray))throw new IllegalStateException("unexpected_native_query_result");
+        return (JSONArray)result;
+    }
+    private static Object callbackObjectMethod(Object self,Method method,Object[] args,String name){
+        if("toString".equals(method.getName()))return name;
+        if("hashCode".equals(method.getName()))return System.identityHashCode(self);
+        if("equals".equals(method.getName()))return self==args[0];
+        throw new UnsupportedOperationException();
     }
     private static JSONObject row(Context ctx,String table,long profile,long id)throws Exception{
         String name="Task".equals(table)?"title":"name";

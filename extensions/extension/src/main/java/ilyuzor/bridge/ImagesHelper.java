@@ -1,8 +1,6 @@
 package ilyuzor.bridge;
 
 import android.content.Context;
-import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Looper;
@@ -47,13 +45,12 @@ final class ImagesHelper {
     }
     private static Record read(Context ctx,long profile,String kind,long id)throws Exception {
         if(!kind.equals("task")&&!kind.equals("attribute"))throw new IllegalArgumentException("unsupported_kind");
-        String sql=kind.equals("task")?"SELECT title,updated_at,NULL FROM Task WHERE profile_id=? AND id=?":"SELECT name,updated_at,icon FROM Attribute WHERE profile_id=? AND id=?";
-        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(ctx.getDatabasePath("ulives.db").getPath(),null,SQLiteDatabase.OPEN_READONLY);
-            Cursor r=db.rawQuery(sql,new String[]{String.valueOf(profile),String.valueOf(id)})){
-            if(!r.moveToFirst())throw new IllegalArgumentException("not_found");
-            Record row=new Record(id,r.getLong(1),r.getString(0),r.isNull(2)?null:r.getString(2),kind);
-            if(r.moveToNext())throw new IllegalStateException("ambiguous_target");return row;
-        }
+        String sql=kind.equals("task")?"SELECT title,updated_at,NULL AS icon FROM Task WHERE profile_id=? AND id=?":"SELECT name AS title,updated_at,icon FROM Attribute WHERE profile_id=? AND id=?";
+        JSONArray rows=NativeUlives.query(ctx,sql,String.valueOf(profile),String.valueOf(id));
+        if(rows.length()==0)throw new IllegalArgumentException("not_found");
+        if(rows.length()!=1)throw new IllegalStateException("ambiguous_target");
+        JSONObject row=rows.getJSONObject(0);
+        return new Record(id,row.getLong("updated_at"),row.getString("title"),row.isNull("icon")?null:row.getString("icon"),kind);
     }
     private static Object task(Object repository,long profile,long id)throws Exception {
         Object task=call(repository,"U",ts(long.class,boolean.class),id,true);
