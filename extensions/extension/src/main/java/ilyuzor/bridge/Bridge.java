@@ -165,7 +165,7 @@ public final class Bridge {
         if(conf==null||paused||!foreground())return;
         try{
             boolean ready=NativeUlives.profile()==conf.profile && NativeUlives.ready();
-            JSONObject heartbeat=new JSONObject().put("version","0.3.3-beta").put("ready",ready?1:0);
+            JSONObject heartbeat=new JSONObject().put("version","0.3.4-beta").put("ready",ready?1:0);
             JSONObject response=post(conf,"/device/poll",heartbeat);
             status=ready?"Online":"Profile or app not ready";
             JSONObject command=response.optJSONObject("command");if(command==null)return;

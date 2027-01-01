@@ -58,8 +58,14 @@ final class Diagnostics {
             for(android.app.ApplicationExitInfo exit:exits){
                 if(output.length()>=5)break;
                 if(exit.getTimestamp()<since)continue;
-                output.put(new JSONObject().put("time",exit.getTimestamp()).put("reason",exit.getReason())
-                    .put("status",exit.getStatus()).put("importance",exit.getImportance()));
+                JSONObject record=new JSONObject().put("time",exit.getTimestamp()).put("reason",exit.getReason())
+                    .put("status",exit.getStatus()).put("importance",exit.getImportance());
+                if(exit.getReason()==android.app.ApplicationExitInfo.REASON_CRASH_NATIVE){
+                    try(java.io.InputStream trace=exit.getTraceInputStream()){
+                        if(trace!=null)record.put("native_trace",NativeCrashTrace.summarize(trace));
+                    }catch(Throwable ignored){}
+                }
+                output.put(record);
             }
         }catch(Throwable ignored){}
         return output;
