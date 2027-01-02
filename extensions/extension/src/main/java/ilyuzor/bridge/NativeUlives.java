@@ -672,6 +672,66 @@ final class NativeUlives {
         JSONArray rows=query(ctx,"SELECT a.id,a.updated_at,a.name AS title,a.description,a.icon,a.color,a.group_id,e.experience,e.level_model_id,e.follows_default,l.model_kind FROM Attribute a JOIN UserAttributeExperience e ON e.attribute_id=a.id AND e.profile_id=a.profile_id JOIN LevelModel l ON l.id=e.level_model_id AND l.profile_id=a.profile_id WHERE a.profile_id=? AND a.id=?",String.valueOf(profile),String.valueOf(aid));
         if(rows.length()!=1)throw new IllegalArgumentException("attribute_binding_not_found");return rows.getJSONObject(0);
     }
+    private static JSONObject setStatusValue(Context ctx,long profile,JSONObject p)throws Exception {
+        statusKeys(p,"id","expected_title","expected_updated_at","expected_experience","expected_level_model_id",
+            "expected_model_title","expected_model_updated_at","expected_model_minimum","expected_model_maximum",
+            "experience","reason","confirmed");
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        long aid=statusId(p,"id"),mid=statusId(p,"expected_level_model_id");
+        long before=statusBound(p,"expected_experience"),after=statusBound(p,"experience");
+        long min=statusBound(p,"expected_model_minimum"),max=statusBound(p,"expected_model_maximum");
+        long at=statusTimestamp(p,"expected_updated_at"),mt=statusTimestamp(p,"expected_model_updated_at");
+        String title=statusText(p,"expected_title",null,200),modelTitle=statusText(p,"expected_model_title",null,200);
+        String reason=statusText(p,"reason","",160).trim();
+        if(title==null||modelTitle==null||reason.isEmpty()||reason.matches("(?s).*\\p{Cntrl}.*"))return error("invalid_value_confirmation");
+        if(min>=max||before<min||before>max||after<min||after>max||before==after)return error("invalid_status_change");
+        Object ar=repo("hf1"),history=repo("sw"),db=call(ar,"g",ts());
+        String pid=String.valueOf(profile),id=String.valueOf(aid);
+        long[] saved={0};
+        transaction(ar,"g",()->{
+            if(profile()!=profile||n(call(ar,"t",ts(Long.class),(Object)null))!=profile||
+               db!=call(history,"h",ts())||db!=call(ar,"g",ts()))throw new IllegalStateException("profile_changed");
+            JSONObject row=attributeBindingRow(ctx,profile,aid),model=statusModelRow(ctx,profile,mid);
+            if(!title.equals(row.getString("title"))||at!=row.getLong("updated_at")||row.getLong("experience")!=before||
+               row.getLong("level_model_id")!=mid||row.getInt("follows_default")!=0||row.getInt("model_kind")!=1||
+               !sameExpectedStatus(model,mt,modelTitle,min,max))throw new IllegalStateException("status_snapshot_changed");
+            // Absolute native writes check reset rules. History notifies the automatic achievement worker.
+            if(count(ctx,"SELECT COUNT(*) AS n FROM AttributeResetRuleRecord WHERE profile_id=? AND attribute_id=?",pid,id)!=0||
+               count(ctx,"SELECT COUNT(*) AS n FROM Achievement WHERE profile_id=? AND is_auto_unlock<>0",pid)!=0||
+               count(ctx,"SELECT COUNT(*) AS n FROM AchievementCondition c JOIN Achievement a ON a.id=c.achievement_id WHERE a.profile_id=?",pid)!=0)
+                throw new IllegalStateException("status_change_requires_manual_review");
+            // Reject records for which the native setter would also repair a binding.
+            Object queries=field(field(db,"q"),"w"),defaults=call(field(ar,"e"),"f",ts(long.class),profile);
+            List<?> records=(List<?>)call(call(queries,"g1",ts(long.class),profile),"N",ts());
+            Object target=null;
+            for(Object entry:records)if(n(field(entry,"a"))==aid)target=entry;
+            if(target==null||!Boolean.FALSE.equals(call(c("hf1"),"k",ts("c7a","ai3","ac3",Map.class),
+                target,defaults,db,new LinkedHashMap<>())))throw new IllegalStateException("status_binding_repair_required");
+            // Same absolute setter as the application's SET effect. No reward settlement.
+            Object change=create("xc1",ts(Object.class,long.class,long.class,long.class,int.class),ar,profile,aid,after,1);
+            call(db,"z",ts("t55"),change);
+            String details=new JSONObject().put("isStatus","true").put("reason",reason).put("attributeName",title).toString();
+            Object detail=call(c("d6g"),"g",ts("pw","rw",long.class,long.class,long.class,long.class,String.class),
+                field(c("pw"),"v"),field(c("rw"),"w"),aid,after-before,before,after,details);
+            Object event=call(c("ow"),"valueOf",ts(String.class),"SYSTEM_EVENT");
+            Object user=call(c("qw"),"valueOf",ts(String.class),"USER");
+            long hid=n(call(c("sw"),"a",ts("sw",long.class,"ow","qw",long.class,List.class,Map.class,"ng7",int.class),
+                history,profile,event,user,profile,Collections.singletonList(detail),Collections.emptyMap(),call(c("t1g"),"n",ts()),0));
+            JSONArray audit=query(ctx,"SELECT d.target_id,d.amount,d.previous_value,d.new_value,d.details FROM ActivityHistory h JOIN ActivityHistoryDetail d ON h.id=d.activity_history_id WHERE h.id=? AND h.profile_id=? AND h.activity_type='SYSTEM_EVENT' AND h.source_type='USER' AND h.source_id=? AND d.change_type='EXP' AND d.target_type='ATTRIBUTE'",String.valueOf(hid),pid,pid);
+            if(hid<=0||audit.length()!=1)throw new IllegalStateException("status_history_missing");
+            JSONObject entry=audit.getJSONObject(0);
+            if(entry.getLong("target_id")!=aid||entry.getLong("amount")!=after-before||entry.getLong("previous_value")!=before||
+               entry.getLong("new_value")!=after||!details.equals(entry.getString("details"))||profile()!=profile||
+               !row.put("experience",after).toString().equals(attributeBindingRow(ctx,profile,aid).toString())||
+               !model.toString().equals(statusModelRow(ctx,profile,mid).toString()))
+                throw new IllegalStateException("status_change_not_verified");
+            saved[0]=hid;
+            return null;
+        });
+        if(saved[0]<=0)return error("status_change_not_verified");
+        return new JSONObject().put("id",id).put("previous_value",before).put("experience",after).put("history_id",String.valueOf(saved[0]));
+    }
+
     private static JSONObject statusModelBind(Context ctx,long profile,JSONObject p)throws Exception {
         statusKeys(p,"attribute_id","model_id","confirmed","expected_attribute_updated_at","expected_level_model_id","expected_experience",
             "expected_model_updated_at","expected_model_title","expected_model_minimum","expected_model_maximum");
@@ -1174,6 +1234,7 @@ final class NativeUlives {
             case "attributes.dependencies": return AttributeDependencies.execute(ctx,profile,p);
             case "attributes.status_model_create": return statusModelCreate(ctx,profile,p);
             case "attributes.status_model_update": return statusModelUpdate(ctx,profile,p);
+            case "attributes.value_set": return setStatusValue(ctx,profile,p);
             case "attributes.status_model_bind": return statusModelBind(ctx,profile,p);
             case "attributes.list": {
                 JSONArray models=query(ctx,"SELECT l.id,l.name AS title,l.description,l.is_default,l.model_kind,l.updated_at,l.prevent_negative_experience,l.per_level_gradients_json AS internal_config,(SELECT COUNT(*) FROM UserAttributeExperience e WHERE e.profile_id=l.profile_id AND e.level_model_id=l.id) AS bound_count,(SELECT CASE WHEN COUNT(*)=1 THEN MIN(e.attribute_id) ELSE NULL END FROM UserAttributeExperience e WHERE e.profile_id=l.profile_id AND e.level_model_id=l.id) AS bound_attribute_id,(SELECT CASE WHEN COUNT(*)=1 THEN MIN(e.experience) ELSE NULL END FROM UserAttributeExperience e WHERE e.profile_id=l.profile_id AND e.level_model_id=l.id) AS bound_experience FROM LevelModel l WHERE l.profile_id=? ORDER BY l.order_index,l.id LIMIT 100",profileId);

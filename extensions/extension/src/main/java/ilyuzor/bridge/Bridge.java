@@ -248,7 +248,7 @@ public final class Bridge {
             boolean profileMatches=NativeUlives.profile()==conf.profile;
             boolean ready=profileMatches && NativeUlives.ready();
             ConnectionJournal.readiness(profileMatches,ready);
-            JSONObject heartbeat=new JSONObject().put("version","0.4.3-dev.1").put("ready",ready?1:0);
+            JSONObject heartbeat=new JSONObject().put("version","0.4.4-dev.1").put("ready",ready?1:0);
             if(capabilitiesAcceptedFor==conf)heartbeat.put("capabilities_version",1).put("capabilities",ModuleCapabilities.metadata());
             ConnectionJournal.attempt();attempted=true;
             JSONObject response=post(conf,"/device/poll",heartbeat);

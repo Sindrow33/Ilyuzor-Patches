@@ -77,7 +77,7 @@ public final class ModuleCapabilities {
             case "shop.effects_list":case "shop.effect_edit":
             case "shop.price":case "shop.list":case "shop.create":case "shop.update":return shop;
             case "attributes.list":case "attributes.dependencies":case "attributes.create":case "attributes.update":
-            case "attributes.status_model_create":case "attributes.status_model_update":case "attributes.status_model_bind":return attributes;
+            case "attributes.status_model_create":case "attributes.status_model_update":case "attributes.value_set":case "attributes.status_model_bind":return attributes;
             default:return false;
         }
     }
