@@ -8,6 +8,7 @@ public final class ModuleCapabilities {
     private static volatile boolean diagnostics,shop,tasks,achievements,attributes,appearance,backup;
     // Local UI option only: never advertised to remote command metadata.
     private static volatile boolean localProfileAvatar;
+    private static volatile boolean focus;
     private ModuleCapabilities() {}
     /**
      * Dedicated bytecode installation point. Optional patches inject marker calls into this body.
@@ -21,6 +22,8 @@ public final class ModuleCapabilities {
     public static void attributes(){attributes=true;}
     public static void appearance(){appearance=true;}
     public static void backup(){backup=true;}
+    public static void focus(){focus=true;}
+    public static boolean hasFocus(){return focus;}
     public static void localProfileAvatar(){localProfileAvatar=true;}
     public static boolean hasLocalProfileAvatar(){return localProfileAvatar;}
     public static boolean hasDiagnostics(){return diagnostics;}
@@ -31,7 +34,7 @@ public final class ModuleCapabilities {
         JSONArray a=new JSONArray().put("core");
         if(diagnostics)a.put("diagnostics");if(shop)a.put("shop");
         if(tasks)a.put("tasks");if(achievements)a.put("achievements");if(attributes)a.put("attributes");
-        if(appearance)a.put("appearance");if(backup)a.put("backup");
+        if(appearance)a.put("appearance");if(backup)a.put("backup");if(focus)a.put("focus");
         return a;
     }
     private static boolean kind(String k){
@@ -46,6 +49,7 @@ public final class ModuleCapabilities {
     public static boolean allows(String op,JSONObject p){
         if(op==null)return false;
         switch(op){
+            case "focus.list":case "focus.get":case "focus.rewards_preview":case "focus.create":case "focus.update":return focus;
             case "diagnostics.list":case "diagnostics.connection":return diagnostics;
             case "backup.ready":case "backup.status":case "backup.start":case "backup.media_start":return backup;
             case "images.list":case "images.preview":case "images.snapshot":case "images.attach":
@@ -59,18 +63,20 @@ public final class ModuleCapabilities {
             case "categories.task_create":
             case "tasks.list":case "tasks.create":case "tasks.update":case "tasks.complete":case "tasks.schedule_get":case "tasks.schedule_set":
             case "subtasks.list":case "subtasks.complete":case "subtasks.create":case "subtasks.update":case "subtasks.complete_batch":case "moods.list":case "tasks.reflect":
-            case "tasks.rewards_list":case "tasks.rewards_set":return tasks;
+            case "tasks.rewards_list":case "tasks.rewards_set":case "tasks.reward_edit":return tasks;
             case "categories.achievement_create":case "categories.achievement_create_batch":
             case "achievements.list":case "achievements.create":case "achievements.create_batch":
             case "achievements.update":case "achievements.complete":case "achievements.rewards_list":
-            case "achievements.rewards_set":return achievements;
+            case "achievements.rewards_set":case "achievements.reward_edit":return achievements;
+            case "currencies.settings":case "currencies.list":case "currencies.info":case "currencies.create":case "currencies.update":case "currencies.move":case "currencies.settings_preview":case "currencies.settings_update":case "currencies.delete_preview":case "currencies.delete":
             case "categories.shop_create":case "inventory.adjust":case "inventory.list":case "inventory.normalize_negative":
             case "categories.shop_info":case "categories.shop_group_info":
             case "categories.shop_update":case "categories.shop_group_update":
             case "categories.shop_delete":case "categories.shop_group_delete":
             case "shop.effects_list":case "shop.effect_edit":
             case "shop.price":case "shop.list":case "shop.create":case "shop.update":return shop;
-            case "attributes.list":case "attributes.dependencies":case "attributes.create":case "attributes.update":return attributes;
+            case "attributes.list":case "attributes.dependencies":case "attributes.create":case "attributes.update":
+            case "attributes.status_model_create":case "attributes.status_model_update":case "attributes.status_model_bind":return attributes;
             default:return false;
         }
     }

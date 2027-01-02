@@ -144,51 +144,51 @@ final class NativeUlives {
         return call(c("qt9"),achievement?"a":"d",ts("qt9",long.class,String.class,List.class,List.class,int.class),
                 field(c("rt9"),"Companion"),0L,"",Collections.emptyList(),Collections.emptyList(),0);
     }
-    private static int rewardN(JSONObject j,String key,int fallback)throws Exception {
-        if(!j.has(key))return fallback;Object v=j.get(key);if(!(v instanceof Number))throw new IllegalArgumentException("invalid_reward_number");
-        long n=((Number)v).longValue();if(n<(key.equals("amount")?-1000000:0)||n>1000000||((Number)v).doubleValue()!=n)throw new IllegalArgumentException("invalid_reward_number");return (int)n;
+    private static Object newRewardEntry(Context ctx,long profile,String type,long id,RewardRange range)throws Exception {
+        if("ITEM".equals(type)){row(ctx,"Item",profile,id);Object item=call(repo("gi6"),"y",ts(Long.class,long.class,boolean.class,boolean.class),profile,id,false,false);if(item==null||n(field(item,"b"))!=profile)throw new IllegalArgumentException("reward_item_not_found");return create("tl6",ts("hd6",int.class,int.class,int.class),item,range.amount,range.variance,0);}
+        if("EXPERIENCE".equals(type)){row(ctx,"Attribute",profile,id);Map<?,?> attr=(Map<?,?>)call(repo("hf1"),"e",ts(long.class,Set.class),profile,Collections.singleton(id));Object x=attr.get(id);if(x==null||n(field(x,"a"))!=id)throw new IllegalArgumentException("reward_attribute_not_found");return create("tc4",ts("x91",int.class,int.class,int.class),x,range.amount,range.variance,0);}
+        throw new IllegalArgumentException("invalid_reward_type");
     }
     private static Object rewardModel(Context ctx,long profile,JSONArray specs,boolean achievement,long sourceId,long entityId,String description)throws Exception {
         if(specs==null||specs.length()>32)throw new IllegalArgumentException("invalid_rewards");
         List<Object> exp=new ArrayList<>(),items=new ArrayList<>();Set<String> seen=new HashSet<>();
-        for(int i=0;i<specs.length();i++){
-            JSONObject v=specs.getJSONObject(i);String type=v.getString("type");long id=parseId(v,"id");
-            int amount=rewardN(v,"amount",0),variance=rewardN(v,"variance",0);
-            if(amount==0||variance>Math.abs(amount)||!seen.add(type+":"+id))throw new IllegalArgumentException("invalid_or_duplicate_reward");
-            if("ITEM".equals(type)){
-                row(ctx,"Item",profile,id);Object item=call(repo("gi6"),"y",ts(Long.class,long.class,boolean.class,boolean.class),profile,id,false,false);
-                if(item==null||n(field(item,"b"))!=profile)throw new IllegalArgumentException("reward_item_not_found");
-                items.add(create("tl6",ts("hd6",int.class,int.class,String.class),item,amount,variance,"item"));
-            }else if("EXPERIENCE".equals(type)){
-                row(ctx,"Attribute",profile,id);Map<?,?> attr=(Map<?,?>)call(repo("hf1"),"e",ts(long.class,Set.class),profile,Collections.singleton(id));Object x=attr.get(id);
-                if(x==null||n(field(x,"a"))!=id)throw new IllegalArgumentException("reward_attribute_not_found");
-                exp.add(create("tc4",ts("x91",int.class,int.class,String.class),x,amount,variance,"exp"));
-            }else throw new IllegalArgumentException("invalid_reward_type");
-        }
+        for(int i=0;i<specs.length();i++){JSONObject v=specs.getJSONObject(i);String type=v.getString("type");long id=parseId(v,"id");RewardRange range=RewardRange.read(v);if(!seen.add(type+":"+id))throw new IllegalArgumentException("duplicate_reward");Object entry=newRewardEntry(ctx,profile,type,id,range);("ITEM".equals(type)?items:exp).add(entry);}
         return create("rt9",ts(long.class,"iv9",long.class,String.class,"ng7",List.class,List.class),sourceId,field(c("iv9"),achievement?"v":"t"),entityId,description==null?"":description,call(c("t1g"),"n",ts()),exp,items);
     }
     private static JSONArray readRewardSpecs(Context ctx,long entityId,boolean achievement)throws Exception {
-        return query(ctx,"SELECT r.reward_type AS type,CASE WHEN r.reward_type='ITEM' THEN r.item_id ELSE r.attribute_id END AS id,r.quantity AS amount,r.quantity_variance AS variance FROM RewardSource s JOIN Reward r ON r.reward_source_id=s.id WHERE s.source_type=? AND s.source_id=? ORDER BY r.id LIMIT 100",achievement?"ACHIEVEMENT":"TASK",String.valueOf(entityId));
+        String type=achievement?"ACHIEVEMENT":"TASK";long total=count(ctx,"SELECT COUNT(*) AS n FROM RewardSource s JOIN Reward r ON r.reward_source_id=s.id WHERE s.source_type=? AND s.source_id=?",type,String.valueOf(entityId));
+        if(total>100)throw new IllegalStateException("reward_list_requires_native_review");JSONArray rows=query(ctx,"SELECT r.id AS reward_id,r.reward_source_id AS source_row_id,r.reward_type AS type,CASE WHEN r.reward_type='ITEM' THEN r.item_id ELSE r.attribute_id END AS id,r.quantity AS amount,r.quantity_variance AS variance FROM RewardSource s JOIN Reward r ON r.reward_source_id=s.id WHERE s.source_type=? AND s.source_id=? ORDER BY r.id LIMIT 100",type,String.valueOf(entityId));
+        if(rows.length()!=total)throw new IllegalStateException("reward_list_truncated");for(int i=0;i<rows.length();i++){JSONObject j=rows.getJSONObject(i);RewardRange.describe(j,j.getLong("amount"),j.getLong("variance"));}return rows;
     }
+    private static String rewardKey(JSONObject j)throws Exception {String type=j.getString("type");if(!Arrays.asList("ITEM","EXPERIENCE").contains(type))throw new IllegalArgumentException("invalid_reward_type");return type+":"+parseId(j,"id");}
+    private static Map<String,String> rewardRows(JSONArray rows,boolean exactIds)throws Exception {Map<String,String> out=new LinkedHashMap<>();for(int i=0;i<rows.length();i++){JSONObject j=rows.getJSONObject(i);String val=j.getLong("amount")+":"+j.getLong("variance");if(exactIds)val=parseId(j,"reward_id")+":"+parseId(j,"source_row_id")+":"+val;if(out.put(rewardKey(j),val)!=null)throw new IllegalStateException("duplicate_native_reward");}return out;}
     private static boolean checkRewardSpecs(Context ctx,long entityId,boolean achievement,JSONArray requested)throws Exception {
-        JSONArray actual=readRewardSpecs(ctx,entityId,achievement);if(actual.length()!=requested.length())return false;
-        Map<String,String> wanted=new HashMap<>();for(int i=0;i<requested.length();i++){JSONObject j=requested.getJSONObject(i);wanted.put(j.getString("type")+":"+parseId(j,"id"),rewardN(j,"amount",0)+":"+rewardN(j,"variance",0));}
-        for(int i=0;i<actual.length();i++){JSONObject j=actual.getJSONObject(i);String key=j.getString("type")+":"+j.getLong("id");if(!Objects.equals(wanted.remove(key),j.getLong("amount")+":"+j.getLong("variance")))return false;}return wanted.isEmpty();
+        Map<String,String> wanted=new HashMap<>();for(int i=0;i<requested.length();i++){JSONObject j=requested.getJSONObject(i);RewardRange v=RewardRange.read(j);if(wanted.put(rewardKey(j),v.amount+":"+v.variance)!=null)return false;}return wanted.equals(rewardRows(readRewardSpecs(ctx,entityId,achievement),false));
     }
-    private static JSONObject setTaskRewards(Context ctx,long profile,JSONObject p,boolean achievement)throws Exception {
-        long taskId=parseId(p,"id");row(ctx,achievement?"Achievement":"Task",profile,taskId);
-        Object r=repo(achievement?"ys":"ypb");
-        if(!achievement){Object task=call(r,"U",ts(long.class,boolean.class),taskId,true);if(task==null||n(field(task,"b"))!=profile)return error("not_found");if(field(task,"y")!=null)return error("counted_task_reward_edit_not_supported");}
-        JSONArray requested=p.getJSONArray("rewards");if(requested.length()>32)return error("too_many_rewards");
-        JSONArray sources=query(ctx,"SELECT id,description FROM RewardSource WHERE source_type=? AND source_id=? LIMIT 2",achievement?"ACHIEVEMENT":"TASK",String.valueOf(taskId));
-        if(sources.length()>1)return error("native_reward_source_ambiguous");long sourceId=sources.length()==0?0L:sources.getJSONObject(0).getLong("id");
-        if(sourceId==0&&requested.length()==0)return id(taskId).put("rewards",new JSONArray());
-        String description=sources.length()==0?"":(sources.getJSONObject(0).isNull("description")?"":sources.getJSONObject(0).getString("description"));
-        Object model=rewardModel(ctx,profile,requested,achievement,sourceId,taskId,description),rewardRepo=repo("hv9");
-        transaction(r,achievement?"q":"O",()->{if(sourceId==0)call(rewardRepo,achievement?"l":"o",ts(long.class,"rt9"),taskId,model);else call(rewardRepo,"J",ts("rt9"),model);return null;});
-        if(!achievement)call(r,"u0",ts(long.class,String.class),taskId,"Bridge reward update");else call(r,"A",ts());
-        if(!checkRewardSpecs(ctx,taskId,achievement,requested))return error("reward_update_not_verified");
-        return id(taskId).put("rewards",readRewardSpecs(ctx,taskId,achievement));
+    private static JSONObject rewardEntitySnapshot(Context ctx,long profile,long entityId,boolean achievement)throws Exception {
+        String table=achievement?"Achievement":"Task",name=achievement?"name":"title";JSONArray rows=query(ctx,"SELECT id,"+name+" AS title,updated_at FROM "+table+" WHERE profile_id=? AND id=?",String.valueOf(profile),String.valueOf(entityId));if(rows.length()!=1)throw new IllegalArgumentException("reward_entity_not_found");return rows.getJSONObject(0);
+    }
+    private static JSONObject rewardSnapshot(Context ctx,long profile,long entityId,boolean achievement)throws Exception {JSONObject row=rewardEntitySnapshot(ctx,profile,entityId,achievement);row.put("rewards",readRewardSpecs(ctx,entityId,achievement));return row;}
+    private static String nativeRewardKey(Object entry,boolean item)throws Exception {return (item?"ITEM":"EXPERIENCE")+":"+n(field(field(entry,"t"),"a"));}
+    private static Map<String,Object> nativeRewardMap(Object model)throws Exception {Map<String,Object> out=new LinkedHashMap<>();if(model==null)return out;for(boolean item:new boolean[]{false,true})for(Object entry:(List<?>)field(model,item?"g":"f")){if(!c(item?"tl6":"tc4").isInstance(entry)||out.put(nativeRewardKey(entry,item),entry)!=null)throw new IllegalStateException("unknown_or_duplicate_native_reward");}return out;}
+    private static Map<String,String> logicalNativeRewards(Map<String,Object> entries)throws Exception {Map<String,String> out=new LinkedHashMap<>();for(Map.Entry<String,Object> e:entries.entrySet())out.put(e.getKey(),n(field(e.getValue(),"u"))+":"+n(field(e.getValue(),"v")));return out;}
+    private static JSONObject setTaskRewards(Context ctx,long profile,JSONObject p,boolean achievement,boolean single)throws Exception {
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");long entityId=parseId(p,"id");Object r=repo(achievement?"ys":"ypb"),rewardRepo=repo("hv9");
+        final Map<String,String> wanted=new LinkedHashMap<>();final boolean[] changedRule={false};
+        transaction(r,achievement?"q":"O",()->{
+            if(profile()!=profile)throw new IllegalStateException("active_profile_changed");JSONObject row=rewardEntitySnapshot(ctx,profile,entityId,achievement);if(!row.getString("title").equals(p.getString("expected_title"))||row.getLong("updated_at")!=p.getLong("expected_updated_at"))throw new IllegalStateException("reward_entity_changed");JSONArray actual=readRewardSpecs(ctx,entityId,achievement);if(!rewardRows(actual,true).equals(rewardRows(p.getJSONArray("expected_rewards"),true)))throw new IllegalStateException("reward_rules_changed");
+            Object entity=call(r,achievement?"B":"U",ts(long.class,boolean.class),entityId,true);if(entity==null||n(field(entity,"b"))!=profile)throw new IllegalStateException("not_found");if(!achievement&&field(entity,"y")!=null)throw new IllegalStateException("counted_task_reward_edit_not_supported");Object source=field(entity,achievement?"t":"u");
+            JSONArray sources=query(ctx,"SELECT id,description FROM RewardSource WHERE source_type=? AND source_id=? LIMIT 2",achievement?"ACHIEVEMENT":"TASK",String.valueOf(entityId));if(sources.length()>1)throw new IllegalStateException("native_reward_source_ambiguous");long sourceId=sources.length()==0?0L:sources.getJSONObject(0).getLong("id");if(sourceId>0&&(source==null||n(field(source,"a"))!=sourceId||n(field(source,"c"))!=entityId))throw new IllegalStateException("native_reward_source_mismatch");
+            Map<String,Object> old=nativeRewardMap(source);if(!logicalNativeRewards(old).equals(rewardRows(actual,false)))throw new IllegalStateException("native_reward_model_mismatch");
+            boolean replaceAll=!single&&Boolean.TRUE.equals(p.opt("replace_all"));Map<String,Object> edited=replaceAll?new LinkedHashMap<>():new LinkedHashMap<>(old);JSONArray requested=single?new JSONArray().put(p.getJSONObject("reward")):p.getJSONArray("rewards");if(requested.length()>32)throw new IllegalArgumentException("too_many_rewards");Set<String> seen=new HashSet<>();String action=single?p.getString("action"):"upsert";if(!Arrays.asList("upsert","remove").contains(action))throw new IllegalArgumentException("unsupported_reward_action");
+            for(int j=0;j<requested.length();j++){JSONObject spec=requested.getJSONObject(j);String key=rewardKey(spec);if(!seen.add(key))throw new IllegalArgumentException("duplicate_reward");Object existing=old.get(key);if("remove".equals(action)){if(existing==null)throw new IllegalArgumentException("reward_not_found");edited.remove(key);continue;}RewardRange range=RewardRange.read(spec);String type=spec.getString("type");Object value=existing;if(existing==null)value=newRewardEntry(ctx,profile,type,parseId(spec,"id"),range);else if(n(field(existing,"u"))!=range.amount||n(field(existing,"v"))!=range.variance){boolean item="ITEM".equals(type);value=call(c(item?"tl6":"tc4"),"t0",ts(item?"tl6":"tc4",item?"hd6":"x91",int.class,int.class,int.class),existing,null,range.amount,range.variance,1);}edited.put(key,value);}
+            if(edited.size()>32)throw new IllegalArgumentException("too_many_rewards");wanted.putAll(logicalNativeRewards(edited));if(wanted.equals(logicalNativeRewards(old)))return null;changedRule[0]=true;List<Object> exp=new ArrayList<>(),items=new ArrayList<>();for(Map.Entry<String,Object> e:edited.entrySet())(e.getKey().startsWith("ITEM:")?items:exp).add(e.getValue());
+            Object changed=sourceId>0?call(c("rt9"),"a",ts("rt9",long.class,"iv9",long.class,"ng7",List.class,List.class,int.class),source,0L,null,0L,null,exp,items,23):create("rt9",ts(long.class,"iv9",long.class,String.class,"ng7",List.class,List.class),0L,field(c("iv9"),achievement?"v":"t"),entityId,"",call(c("t1g"),"n",ts()),exp,items);
+            // Native editor recreates Reward rows, but keeps source id and exact unrelated model values/order/rand-key; never touches history.
+            if(sourceId==0)call(rewardRepo,achievement?"l":"o",ts(long.class,"rt9"),entityId,changed);else call(rewardRepo,"J",ts("rt9"),changed);
+            if(!wanted.equals(rewardRows(readRewardSpecs(ctx,entityId,achievement),false)))throw new IllegalStateException("reward_update_not_verified");return null;
+        });
+        if(changedRule[0]){if(!achievement)call(r,"u0",ts(long.class,String.class),entityId,"Bridge reward update");else call(r,"A",ts());}JSONObject out=rewardSnapshot(ctx,profile,entityId,achievement);if(!wanted.equals(rewardRows(out.getJSONArray("rewards"),false)))return error("reward_update_not_verified");return out;
     }
     private static Object taskModel(long profile,String title,String description,Long list,boolean reflect,Object rewards)throws Exception{
         return call(c("z0c"),"a",ts(long.class,String.class,String.class,String.class,Long.class,double.class,"qe9","rt9","hpb",boolean.class,String.class,"rhb"),
@@ -363,6 +363,7 @@ final class NativeUlives {
         switch(kind){case "task":return "Task";case "achievement":return "Achievement";case "attribute":return "Attribute";case "item":return "Item";default:throw new IllegalArgumentException("Unsupported entity");}
     }
     private static JSONObject deletionPreview(Context ctx,long profile,String kind,long id)throws Exception{
+        if("item".equals(kind))return CurrencyModule.deletePreview(ctx,profile,id,false);
         String table=entityTable(kind),idStr=String.valueOf(id),pid=String.valueOf(profile),name=kind.equals("task")?"title":"name";
         JSONArray data=query(ctx,"SELECT id,"+name+" AS title,updated_at FROM "+table+" WHERE profile_id=? AND id=?",pid,idStr);
         if(data.length()!=1)return error("not_found");
@@ -377,18 +378,12 @@ final class NativeUlives {
         }else if(kind.equals("achievement")){
             references.put("cycles",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCycle WHERE achievement_id=?",idStr));
             references.put("dependent_achievements",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCondition WHERE related_achievement_id=?",idStr));
-        }else{
-            references.put("reward_rules",count(ctx,"SELECT COUNT(*) AS n FROM Reward WHERE item_id=?",idStr));
-            references.put("inventory_quantity",count(ctx,"SELECT COALESCE(SUM(quantity),0) AS n FROM UserInventory WHERE profile_id=? AND item_id=?",pid,idStr));
-            references.put("costs",count(ctx,"SELECT COUNT(*) AS n FROM InputGroupItem WHERE item_id=?",idStr));
-            references.put("outputs",count(ctx,"SELECT COUNT(*) AS n FROM PathOutput WHERE item_id=?",idStr));
-            references.put("history",count(ctx,"SELECT COUNT(*) AS n FROM ItemHistory WHERE profile_id=? AND item_id=?",pid,idStr));
-            references.put("achievement_conditions",count(ctx,"SELECT COUNT(*) AS n FROM AchievementCondition WHERE related_item_id=?",idStr));
-        }
+        }else{return error("unsupported_entity");}
         out.put("references",references);return out;
     }
     private static JSONObject deleteEntity(Context ctx,long profile,JSONObject p)throws Exception{
         String kind=p.getString("kind");long id=parseId(p,"id");
+        if("item".equals(kind))return CurrencyModule.deleteItem(ctx,profile,p,false);
         if(!p.optBoolean("confirmed",false))return error("explicit_confirmation_required");
         JSONObject preview=deletionPreview(ctx,profile,kind,id);
         if(preview.has("error"))return preview;
@@ -419,9 +414,7 @@ final class NativeUlives {
                     Iterator<String> fields=current.keys();while(fields.hasNext()){String key=fields.next();if(!expected.has(key)||expected.getLong(key)!=current.getLong(key))throw new IllegalStateException("attribute_dependencies_changed");}
                     call(db,"z",ts("t55"),create("we1",ts("hf1",long.class,int.class),ar,id,1));return null;
                 });call(ar,"o",ts());break;
-            case "item":
-                for(String key:Arrays.asList("reward_rules","inventory_quantity","costs","history","achievement_conditions"))if(refs.getLong(key)!=0)return error("item_has_dependent_data").put("references",refs);
-                if(!Boolean.TRUE.equals(call(repo("gi6"),"p",ts(long.class,Long.class,boolean.class),id,profile,true)))return error("native_app_rejected_deletion");break;
+
             default:return error("unsupported_entity");
         }
         if(query(ctx,"SELECT id FROM "+entityTable(kind)+" WHERE profile_id=? AND id=?",String.valueOf(profile),String.valueOf(id)).length()!=0)return error("deletion_not_verified");
@@ -523,6 +516,201 @@ final class NativeUlives {
         verify(ctx,"Attribute",profile,saved,title,description);
         if(payload.has("level_model_id")&&query(ctx,"SELECT attribute_id FROM UserAttributeExperience WHERE profile_id=? AND attribute_id=? AND level_model_id=?",pid,String.valueOf(saved),payload.getString("level_model_id")).length()!=1)return error("model_binding_not_verified");
         return id(saved);
+    }
+    // Native status-model configuration only; never edits experience/history directly.
+    private static long statusBound(JSONObject p,String key)throws Exception {
+        long x=statusInteger(p,key);
+        if(x < -1000000000L || x > 1000000000L)throw new IllegalArgumentException("status_bound_outside_native_range");
+        return x;
+    }
+    private static long statusInteger(JSONObject p,String key)throws Exception {
+        Object v=p.get(key);
+        if(!(v instanceof Number))throw new IllegalArgumentException("invalid_status_integer");
+        try{return new java.math.BigDecimal(v.toString()).longValueExact();}
+        catch(ArithmeticException|NumberFormatException e){throw new IllegalArgumentException("invalid_status_integer");}
+    }
+    private static long statusTimestamp(JSONObject p,String key)throws Exception {
+        long value=statusInteger(p,key);
+        if(value<0)throw new IllegalArgumentException("invalid_status_timestamp");
+        return value;
+    }
+    private static void statusKeys(JSONObject p,String... names)throws Exception {
+        Set<String> allowed=new HashSet<>(Arrays.asList(names));Iterator<String> keys=p.keys();
+        while(keys.hasNext())if(!allowed.contains(keys.next()))throw new IllegalArgumentException("unknown_status_field");
+    }
+    private static long statusId(JSONObject p,String name)throws Exception {
+        if(!(p.get(name) instanceof String))throw new IllegalArgumentException("invalid_status_id");
+        return parseId(p,name);
+    }
+    private static String statusText(JSONObject p,String key,String fallback,int max)throws Exception {
+        if(p.has(key)&&!(p.get(key) instanceof String))throw new IllegalArgumentException("invalid_status_text");
+        return text(p,key,fallback,max);
+    }
+    private static JSONObject statusModelRow(Context ctx,long profile,long mid)throws Exception {
+        JSONArray a=query(ctx,"SELECT id,name AS title,description,model_kind,is_default,updated_at,prevent_negative_experience,per_level_gradients_json AS config FROM LevelModel WHERE profile_id=? AND id=?",String.valueOf(profile),String.valueOf(mid));
+        if(a.length()!=1)throw new IllegalArgumentException("model_not_found");JSONObject row=a.getJSONObject(0);
+        return statusDecode(row,"config");
+    }
+    private static JSONObject statusDecode(JSONObject row,String key)throws Exception {
+        if(row.getInt("model_kind")!=1||row.isNull(key))throw new IllegalArgumentException("not_status_model");
+        Object config=call(c("kw8"),"a",ts(String.class),row.getString(key));
+        if(config==null)throw new IllegalStateException("status_config_unverified");
+        Object range=field(config,"c");
+        if(range==null||call(range,"a",ts())!=null)throw new IllegalStateException("invalid_status_config");
+        Object built=field(range,"c");
+        if(!(built instanceof Boolean))throw new IllegalStateException("unknown_status_config");
+        if(!Boolean.TRUE.equals(built)&&(n(field(config,"a"))!=2||!(field(config,"b") instanceof List)||!((List<?>)field(config,"b")).isEmpty()))
+            throw new IllegalStateException("unknown_custom_status_config");
+        row.remove(key);return row.put("status_config_verified",true).put("minimum",n(field(range,"a"))).put("maximum",n(field(range,"b"))).put("built_in",built);
+    }
+    private static String statusConfig(long min,long max)throws Exception {
+        if(min>=max)throw new IllegalArgumentException("status_minimum_must_be_less_than_maximum");
+        Object bounds=create("bdb",ts(long.class,long.class,boolean.class),min,max,false);
+        if(call(bounds,"a",ts())!=null)throw new IllegalArgumentException("invalid_native_status_bounds");
+        return (String)call(create("ow8",ts(int.class,List.class,"bdb"),2,Collections.emptyList(),bounds),"a",ts());
+    }
+    private static JSONObject verifyStatusCreation(Context ctx,long profile,long mid,String title,String desc,long min,long max)throws Exception {
+        JSONObject out=statusModelRow(ctx,profile,mid);
+        if(profile()!=profile||!title.equals(out.getString("title"))||!Objects.equals(desc,nullable(out,"description"))||
+            out.getInt("is_default")!=0||out.optBoolean("built_in")||out.getLong("minimum")!=min||out.getLong("maximum")!=max||
+            out.getInt("prevent_negative_experience")!=(min>=0?1:0))
+            throw new IllegalStateException("status_model_creation_not_verified");
+        JSONArray levels=query(ctx,"SELECT level,level_name,experience_required FROM LevelExperienceMap WHERE level_model_id=? ORDER BY level LIMIT 2",String.valueOf(mid));
+        if(levels.length()!=1||levels.getJSONObject(0).getLong("level")!=1||levels.getJSONObject(0).getLong("experience_required")!=0)
+            throw new IllegalStateException("status_model_level_map_not_verified");
+        return out.put("levels",levels);
+    }
+    private static JSONObject statusModelCreate(Context ctx,long profile,JSONObject p)throws Exception {
+        statusKeys(p,"title","description","minimum","maximum");
+        String title=statusText(p,"title",null,200),desc=statusText(p,"description",null,2000);
+        if(title==null)return error("title_required");
+        if(desc!=null){desc=desc.trim();if(desc.isEmpty())desc=null;}
+        final long min=statusBound(p,"minimum"),max=statusBound(p,"maximum");String config=statusConfig(min,max);String pid=String.valueOf(profile);
+        Object ar=repo("hf1");if(profile()!=profile||n(call(ar,"t",ts(Long.class),(Object)null))!=profile)return error("profile_changed");
+        Object db=call(ar,"g",ts());final String fdesc=desc;
+        // Exact native status-creation callback (validates normal app entitlement and UI invariants).
+        final Object nativeCb=create("fm",ts("hf1",long.class,String.class,String.class,String.class,long.class),ar,profile,title,desc,config,min);
+        Class<?> fn=c("t55");Object cb=Proxy.newProxyInstance(fn.getClassLoader(),new Class<?>[]{fn},(self,m,values)->{
+            if(!"f".equals(m.getName()))return callbackObjectMethod(self,m,values,"Status model create");
+            if(profile()!=profile||n(call(ar,"t",ts(Long.class),(Object)null))!=profile)throw new IllegalStateException("profile_changed");
+            JSONArray existing=query(ctx,"SELECT id FROM LevelModel WHERE profile_id=? AND name=? LIMIT 2",pid,title);
+            if(existing.length()>1)throw new IllegalStateException("ambiguous_status_model_title");
+            long mid;
+            if(existing.length()==1){
+                mid=existing.getJSONObject(0).getLong("id");
+                verifyStatusCreation(ctx,profile,mid,title,fdesc,min,max);
+            }else{
+                mid=n(call(nativeCb,"f",ts(Object.class),values[0]));
+                if(mid<=0)throw new IllegalStateException("native_status_model_creation_rejected");
+                // Verify inside native transaction to roll back on unexpected result.
+                verifyStatusCreation(ctx,profile,mid,title,fdesc,min,max);
+            }
+            return Long.valueOf(mid);
+        });
+        long mid=n(call(db,"n",ts("t55"),cb));
+        if(mid<=0)return error("native_status_model_creation_rejected");
+        call(ar,"o",ts());
+        return verifyStatusCreation(ctx,profile,mid,title,desc,min,max);
+    }
+    private static boolean sameExpectedStatus(JSONObject row,long ts,String title,long min,long max)throws Exception {
+        return !row.optBoolean("built_in")&&row.getInt("is_default")==0&&row.getLong("updated_at")==ts&&
+            title.equals(row.getString("title"))&&row.getLong("minimum")==min&&row.getLong("maximum")==max;
+    }
+    private static JSONObject statusModelUpdate(Context ctx,long profile,JSONObject p)throws Exception {
+        statusKeys(p,"id","confirmed","expected_updated_at","expected_title","expected_minimum","expected_maximum",
+            "expected_bound_count","expected_bound_attribute_id","expected_experience","title","description","minimum","maximum");
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        long mid=statusId(p,"id");String pid=String.valueOf(profile),modelId=String.valueOf(mid);
+        long expectedTs=statusTimestamp(p,"expected_updated_at"),expectedMin=statusBound(p,"expected_minimum"),expectedMax=statusBound(p,"expected_maximum");
+        String expectedTitle=statusText(p,"expected_title",null,200);
+        if(expectedTitle==null)return error("expected_title_required");
+        long expectedCount=statusInteger(p,"expected_bound_count");
+        if(expectedCount<0||expectedCount>1)return error("shared_or_changed_model_binding");
+        if((expectedCount==1)!=p.has("expected_bound_attribute_id")||(expectedCount==1)!=p.has("expected_experience"))
+            return error("expected_binding_state_required");
+        long expectedAid=expectedCount==1?statusId(p,"expected_bound_attribute_id"):0,
+            expectedXp=expectedCount==1?statusBound(p,"expected_experience"):0;
+        JSONObject old=statusModelRow(ctx,profile,mid);
+        if(old.optBoolean("built_in")||old.getInt("is_default")!=0)return error("built_in_or_default_model_not_editable");
+        if(!sameExpectedStatus(old,expectedTs,expectedTitle,expectedMin,expectedMax))return error("model_changed_since_confirmation");
+        String title=statusText(p,"title",old.getString("title"),200),desc=statusText(p,"description",nullable(old,"description"),2000);
+        if(desc!=null){desc=desc.trim();if(desc.isEmpty())desc=null;}final String fdesc=desc;
+        long min=p.has("minimum")?statusBound(p,"minimum"):old.getLong("minimum"),max=p.has("maximum")?statusBound(p,"maximum"):old.getLong("maximum");
+        statusConfig(min,max);Object ar=repo("hf1"),db=call(ar,"g",ts());
+        transaction(ar,"g",()->{
+            if(profile()!=profile||n(call(ar,"t",ts(Long.class),(Object)null))!=profile)throw new IllegalStateException("profile_changed");
+            JSONObject fresh=statusModelRow(ctx,profile,mid);
+            if(!sameExpectedStatus(fresh,expectedTs,expectedTitle,expectedMin,expectedMax))throw new IllegalStateException("model_changed_since_confirmation");
+            if(count(ctx,"SELECT COUNT(*) AS n FROM UserAttributeExperience WHERE level_model_id=? AND profile_id<>?",modelId,pid)!=0)
+                throw new IllegalStateException("foreign_model_binding");
+            JSONArray bound=query(ctx,"SELECT e.attribute_id AS id,e.experience FROM UserAttributeExperience e JOIN Attribute a ON a.id=e.attribute_id AND a.profile_id=e.profile_id WHERE e.profile_id=? AND e.level_model_id=? ORDER BY e.attribute_id LIMIT 2",pid,modelId);
+            long total=count(ctx,"SELECT COUNT(*) AS n FROM UserAttributeExperience WHERE profile_id=? AND level_model_id=?",pid,modelId);
+            if(total!=bound.length()||total>1||total!=expectedCount)throw new IllegalStateException("shared_or_changed_model_binding");
+            if(total==1){
+                JSONObject one=bound.getJSONObject(0);long aid=one.getLong("id"),xp=one.getLong("experience");
+                if(aid!=expectedAid||xp!=expectedXp||xp<min||xp>max)throw new IllegalStateException("would_change_or_clamp_experience");
+                if(count(ctx,"SELECT COUNT(*) AS n FROM AttributeResetRuleRecord WHERE attribute_id=?",String.valueOf(aid))!=0)
+                    throw new IllegalStateException("reset_rule_requires_native_review");
+            }
+            if(count(ctx,"SELECT COUNT(*) AS n FROM LevelModel WHERE profile_id=? AND name=? AND id<>?",pid,title,modelId)!=0)
+                throw new IllegalStateException("model_title_conflict");
+            if(title.equals(fresh.getString("title"))&&Objects.equals(fdesc,nullable(fresh,"description"))&&min==expectedMin&&max==expectedMax)return null;
+            // Native edit transaction enforces its own policy; prohibit every case that would clamp XP.
+            call(db,"z",ts("t55"),create("te1",ts("hf1",long.class,long.class,long.class,long.class,String.class,String.class),ar,mid,min,max,profile,title,fdesc));
+            JSONObject after=statusModelRow(ctx,profile,mid);
+            if(profile()!=profile||!title.equals(after.getString("title"))||!Objects.equals(fdesc,nullable(after,"description"))||
+                after.getLong("minimum")!=min||after.getLong("maximum")!=max||after.optBoolean("built_in")||after.getInt("is_default")!=0||
+                after.getInt("prevent_negative_experience")!=(min>=0?1:0))throw new IllegalStateException("status_model_update_not_verified");
+            JSONArray now=query(ctx,"SELECT e.attribute_id AS id,e.experience FROM UserAttributeExperience e WHERE e.profile_id=? AND e.level_model_id=? ORDER BY e.attribute_id LIMIT 2",pid,modelId);
+            if(!bound.toString().equals(now.toString())||count(ctx,"SELECT COUNT(*) AS n FROM UserAttributeExperience WHERE level_model_id=? AND profile_id<>?",modelId,pid)!=0)
+                throw new IllegalStateException("status_model_binding_or_experience_changed");
+            return null;
+        });
+        call(ar,"o",ts());return statusModelRow(ctx,profile,mid);
+    }
+    private static JSONObject attributeBindingRow(Context ctx,long profile,long aid)throws Exception {
+        JSONArray rows=query(ctx,"SELECT a.id,a.updated_at,a.name AS title,a.description,a.icon,a.color,a.group_id,e.experience,e.level_model_id,e.follows_default,l.model_kind FROM Attribute a JOIN UserAttributeExperience e ON e.attribute_id=a.id AND e.profile_id=a.profile_id JOIN LevelModel l ON l.id=e.level_model_id AND l.profile_id=a.profile_id WHERE a.profile_id=? AND a.id=?",String.valueOf(profile),String.valueOf(aid));
+        if(rows.length()!=1)throw new IllegalArgumentException("attribute_binding_not_found");return rows.getJSONObject(0);
+    }
+    private static JSONObject statusModelBind(Context ctx,long profile,JSONObject p)throws Exception {
+        statusKeys(p,"attribute_id","model_id","confirmed","expected_attribute_updated_at","expected_level_model_id","expected_experience",
+            "expected_model_updated_at","expected_model_title","expected_model_minimum","expected_model_maximum");
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        long aid=statusId(p,"attribute_id"),mid=statusId(p,"model_id"),oldMid=statusId(p,"expected_level_model_id");
+        long expectedTs=statusTimestamp(p,"expected_attribute_updated_at"),xp=statusBound(p,"expected_experience");
+        long modelTs=statusTimestamp(p,"expected_model_updated_at"),modelMin=statusBound(p,"expected_model_minimum"),modelMax=statusBound(p,"expected_model_maximum");
+        String modelTitle=statusText(p,"expected_model_title",null,200);if(modelTitle==null)return error("expected_model_title_required");
+        String attrId=String.valueOf(aid);Object ar=repo("hf1");
+        transaction(ar,"g",()->{
+            if(profile()!=profile||n(call(ar,"t",ts(Long.class),(Object)null))!=profile)throw new IllegalStateException("profile_changed");
+            JSONObject current=attributeBindingRow(ctx,profile,aid),target=statusModelRow(ctx,profile,mid);
+            if(current.getLong("updated_at")!=expectedTs||current.getLong("level_model_id")!=oldMid||current.getLong("experience")!=xp)
+                throw new IllegalStateException("attribute_binding_changed_since_confirmation");
+            if(current.getInt("model_kind")!=1||target.optBoolean("built_in")||target.getInt("is_default")!=0)
+                throw new IllegalStateException("custom_status_model_required");
+            if(!sameExpectedStatus(target,modelTs,modelTitle,modelMin,modelMax))throw new IllegalStateException("model_changed_since_confirmation");
+            if(xp<modelMin||xp>modelMax)throw new IllegalStateException("binding_would_clamp_experience");
+            if(count(ctx,"SELECT COUNT(*) AS n FROM UserAttributeExperience WHERE level_model_id=? AND profile_id<>?",String.valueOf(mid),String.valueOf(profile))!=0)
+                throw new IllegalStateException("foreign_model_binding");
+            if(count(ctx,"SELECT COUNT(*) AS n FROM UserAttributeExperience WHERE attribute_id=? AND profile_id<>?",attrId,String.valueOf(profile))!=0)
+                throw new IllegalStateException("foreign_attribute_binding");
+            if(oldMid==mid&&current.getInt("follows_default")==0)return null;
+            if(count(ctx,"SELECT COUNT(*) AS n FROM AttributeResetRuleRecord WHERE attribute_id=?",attrId)!=0)
+                throw new IllegalStateException("reset_rule_requires_native_review");
+            JSONObject r=attributeSave(ctx,profile,new JSONObject().put("id",attrId).put("level_model_id",String.valueOf(mid)),true);
+            if(r.has("error"))throw new IllegalStateException("native_attribute_binding_rejected");
+            JSONObject after=attributeBindingRow(ctx,profile,aid);
+            for(String key:Arrays.asList("description","icon","color","group_id"))
+                if(!Objects.equals(current.opt(key),after.opt(key)))throw new IllegalStateException("attribute_metadata_changed");
+            if(profile()!=profile||after.getLong("level_model_id")!=mid||after.getInt("follows_default")!=0||
+                after.getLong("experience")!=xp||!current.getString("title").equals(after.getString("title"))||
+                !sameExpectedStatus(statusModelRow(ctx,profile,mid),modelTs,modelTitle,modelMin,modelMax))
+                throw new IllegalStateException("attribute_binding_not_verified");
+            return null;
+        });
+        call(ar,"o",ts());JSONObject out=attributeBindingRow(ctx,profile,aid);
+        for(String key:Arrays.asList("description","icon","color","group_id"))out.remove(key);
+        return out;
     }
     private static JSONObject offerPrice(Context ctx,long profile,JSONObject p)throws Exception{
         long offer=parseId(p,"offer_id"),price=p.getLong("price");if(price<1||price>1000000)return error("positive_price_required");
@@ -821,6 +1009,126 @@ final class NativeUlives {
         } else if(reflection!=null)out.put("reflection_state","not_saved_parent_pending");
         return out;
     }
+    // Native focus editor: e05.d/w, no direct database writes.
+    private static final String[] FMODES={"POMODORO","COUNTDOWN","STOPWATCH"},FSOURCES={"FOCUS_TASK_POMODORO","FOCUS_TASK_COUNTDOWN","FOCUS_TASK_STOPWATCH"},FENUM={"y","z","A"},FREW={"r","s","t"};
+    private static final String FSELECT="SELECT id,name AS title,description,icon,pomodoro_focus_duration AS work_seconds,pomodoro_break_duration AS break_seconds,pomodoro_long_break_duration AS long_break_seconds,pomodoro_long_break_interval AS long_break_interval,countdown_duration AS countdown_seconds,stopwatch_reward_interval_minutes,status,unclaimed_focus_seconds,updated_at FROM FocusTask WHERE profile_id=?";
+    private static JSONObject focusRow(Context ctx,long profile,long fid)throws Exception{JSONArray a=query(ctx,FSELECT+" AND id=?",String.valueOf(profile),String.valueOf(fid));if(a.length()!=1)throw new IllegalArgumentException("focus_not_found");return a.getJSONObject(0);}
+    private static Set<Long> focusLinks(Context ctx,long profile,long fid)throws Exception{
+        String f=String.valueOf(fid),p=String.valueOf(profile);
+        JSONArray count=query(ctx,"SELECT COUNT(*) AS n FROM FocusTaskTaskLink WHERE profile_id=? AND focus_task_id=?",p,f);
+        JSONArray a=query(ctx,"SELECT l.task_id FROM FocusTaskTaskLink l JOIN Task t ON t.id=l.task_id AND t.profile_id=l.profile_id JOIN FocusTask f ON f.id=l.focus_task_id AND f.profile_id=l.profile_id WHERE l.profile_id=? AND l.focus_task_id=? ORDER BY l.task_id",p,f);
+        if(count.length()!=1||a.length()!=count.getJSONObject(0).getLong("n")||a.length()>50)throw new IllegalStateException("focus_links_state_unavailable");
+        Set<Long> s=new LinkedHashSet<>();for(int i=0;i<a.length();i++)s.add(a.getJSONObject(i).getLong("task_id"));return s;
+    }
+    private static JSONArray focusRewardRows(Context ctx,long profile,long fid,int m)throws Exception{
+        focusRow(ctx,profile,fid);
+        String f=String.valueOf(fid),source=FSOURCES[m];
+        JSONArray count=query(ctx,"SELECT COUNT(*) AS n FROM RewardSource s JOIN Reward r ON r.reward_source_id=s.id WHERE s.source_type=? AND s.source_id=?",source,f);
+        JSONArray rows=query(ctx,"SELECT r.reward_type AS type,CASE WHEN r.reward_type='ITEM' THEN r.item_id ELSE r.attribute_id END AS id,r.quantity AS amount,r.quantity_variance AS variance FROM RewardSource s JOIN Reward r ON r.reward_source_id=s.id WHERE s.source_type=? AND s.source_id=? ORDER BY r.id LIMIT 100",source,f);
+        if(count.length()!=1||rows.length()!=count.getJSONObject(0).getLong("n"))throw new IllegalStateException("focus_rewards_state_unavailable");
+        return rows;
+    }
+    private static Map<String,String> focusRewardSet(JSONArray a)throws Exception{Map<String,String> out=new TreeMap<>();if(a.length()>32)throw new IllegalArgumentException("too_many_focus_rewards");for(int i=0;i<a.length();i++){JSONObject j=a.getJSONObject(i);String type=j.getString("type");if(!"ITEM".equals(type)&&!"EXPERIENCE".equals(type))throw new IllegalArgumentException("unsupported_native_focus_reward_type");String k=type+":"+parseId(j,"id");if(out.put(k,rewardN(j,"amount",0)+":"+rewardN(j,"variance",0))!=null)throw new IllegalArgumentException("duplicate_focus_reward");}return out;}
+    private static JSONObject focusRewards(Context ctx,long profile,long fid)throws Exception{JSONObject out=new JSONObject();for(int m=0;m<3;m++)out.put(FMODES[m],focusRewardRows(ctx,profile,fid,m));return out;}
+    private static JSONObject focusRead(Context ctx,long profile,long fid)throws Exception{
+        JSONObject f=focusRow(ctx,profile,fid);JSONArray links=new JSONArray();for(long v:focusLinks(ctx,profile,fid))links.put(String.valueOf(v));
+        return f.put("linked_task_ids",links).put("rewards",focusRewards(ctx,profile,fid));
+    }
+    private static JSONObject focusList(Context ctx,long profile)throws Exception{return new JSONObject().put("focus_tasks",query(ctx,FSELECT+" ORDER BY order_index,id LIMIT 50",String.valueOf(profile)));}
+    private static int focusInt(JSONObject p,String key,int fallback)throws Exception{if(!p.has(key))return fallback;Object v=p.get(key);if(!(v instanceof Number))throw new IllegalArgumentException("invalid_focus_integer");long x=((Number)v).longValue();if(x<1||x>999||((Number)v).doubleValue()!=x)throw new IllegalArgumentException("focus_value_out_of_range");return (int)x;}
+    private static int focusSeconds(JSONObject p,String key,int fallbackSeconds)throws Exception{return p.has(key)?60*focusInt(p,key,1):fallbackSeconds;}
+    private static Object focusLinkModel(Context ctx,long profile,long fid,JSONObject p,Set<Long> old)throws Exception{
+        if(!p.has("linked_task_ids"))return field(c("nw4"),"a");
+        JSONArray arr=p.getJSONArray("linked_task_ids");if(arr.length()>10)throw new IllegalArgumentException("too_many_focus_links");
+        Set<Long> selected=new LinkedHashSet<>();Map<Long,Long> owners=new LinkedHashMap<>();
+        for(int i=0;i<arr.length();i++){
+            if(!(arr.get(i) instanceof String))throw new IllegalArgumentException("invalid_focus_link_id");
+            long tid=parseId(new JSONObject().put("id",arr.get(i)),"id");row(ctx,"Task",profile,tid);if(!selected.add(tid))throw new IllegalArgumentException("duplicate_focus_link");
+            JSONArray owner=query(ctx,"SELECT focus_task_id,profile_id FROM FocusTaskTaskLink WHERE task_id=?",String.valueOf(tid));Long owned=null;
+            if(owner.length()>1)throw new IllegalStateException("ambiguous_focus_link");
+            if(owner.length()==1){JSONObject x=owner.getJSONObject(0);if(x.getLong("profile_id")!=profile||x.getLong("focus_task_id")!=fid)throw new IllegalArgumentException("task_already_linked_to_other_focus");owned=x.getLong("focus_task_id");}
+            owners.put(tid,owned);
+        }
+        return create("mw4",ts(Set.class,Set.class,Map.class),selected,old,owners);
+    }
+    private static Object focusRewardModel(Context ctx,long profile,long fid,int m,JSONArray specs)throws Exception{
+        Object x=rewardModel(ctx,profile,specs,false,0L,0L,"");return create("rt9",ts(long.class,"iv9",long.class,String.class,"ng7",List.class,List.class),0L,field(c("iv9"),FENUM[m]),fid,"",call(c("t1g"),"n",ts()),field(x,"f"),field(x,"g"));
+    }
+    private static boolean focusActiveSelection(long profile,long fid)throws Exception{
+        Object np=repo("n79");if(n(call(np,"i",ts()))!=profile)throw new IllegalStateException("profile_changed");
+        Object prefs=field(call(np,"m",ts()),"h"),snap=call(prefs,"g",ts());if(snap==null)snap=call(prefs,"f",ts());if(snap==null)return false;
+        Object sid=field(snap,"j");String s=String.valueOf(field(snap,"b"));return sid!=null&&n(sid)==fid&&("RUNNING".equals(s)||"PAUSED".equals(s));
+    }
+    private static List<String> focusTags(Context ctx,long profile,long fid)throws Exception{
+        String f=String.valueOf(fid),p=String.valueOf(profile);
+        JSONArray ct=query(ctx,"SELECT COUNT(*) AS n FROM FocusTaskTagRelation WHERE focus_task_id=?",f);
+        JSONArray q=query(ctx,"SELECT tag.name FROM FocusTaskTagRelation rel JOIN FocusTaskTag tag ON tag.id=rel.tag_id WHERE rel.focus_task_id=? AND tag.profile_id=? ORDER BY tag.order_index,tag.id",f,p);
+        if(ct.length()!=1||q.length()!=ct.getJSONObject(0).getLong("n"))throw new IllegalStateException("focus_tags_state_unavailable");
+        List<String> tags=new ArrayList<>();for(int i=0;i<q.length();i++)tags.add(q.getJSONObject(i).getString("name"));return tags;
+    }
+    private static String focusHistoryState(Context ctx,long profile,long fid)throws Exception{
+        String profileId=String.valueOf(profile),id=String.valueOf(fid),predicate="profile_id=? AND source_id=? AND source_type LIKE 'FOCUS%'";
+        String[] params={profileId,id};
+        StringBuilder state=new StringBuilder();
+        for(String table:new String[]{"ActivityHistory","ExperienceRewardHistory","ItemHistory"}){
+            JSONArray count=query(ctx,"SELECT COUNT(*) AS n FROM "+table+" WHERE "+predicate,params);
+            JSONArray rows=query(ctx,"SELECT * FROM "+table+" WHERE "+predicate+" ORDER BY id",params);
+            if(count.length()!=1||rows.length()!=count.getJSONObject(0).getLong("n"))throw new IllegalStateException("focus_history_state_unavailable");
+            state.append(rows.toString());
+        }
+        String child="activity_history_id IN (SELECT id FROM ActivityHistory WHERE "+predicate+")";
+        JSONArray count=query(ctx,"SELECT COUNT(*) AS n FROM ActivityHistoryDetail WHERE "+child,params);
+        JSONArray rows=query(ctx,"SELECT * FROM ActivityHistoryDetail WHERE "+child+" ORDER BY id",params);
+        if(count.length()!=1||rows.length()!=count.getJSONObject(0).getLong("n"))throw new IllegalStateException("focus_history_state_unavailable");
+        return state.append(rows.toString()).toString();
+    }
+    private static JSONObject focusEdit(Context ctx,long profile,JSONObject p,boolean creating)throws Exception{
+        final Object r=repo("ku4");final JSONObject[] result=new JSONObject[1];
+        // Re-read, validate and verify the native editor inside its own database transaction.
+        transaction(r,"i",()->{
+            result[0]=focusEditWithin(ctx,profile,p,creating,r);
+            if(result[0].has("error"))throw new IllegalStateException(result[0].getString("error"));
+            return null;
+        });
+        if(result[0]==null)return error("native_focus_save_not_verified");
+        if(NativeUlives.profile()!=profile)return error("profile_changed_after_focus_save");
+        return result[0];
+    }
+    private static JSONObject focusEditWithin(Context ctx,long profile,JSONObject p,boolean creating,Object r)throws Exception{
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        long fid=creating?0L:parseId(p,"id");Object old=creating?null:call(r,"j",ts(long.class,long.class),profile,fid);JSONObject before=creating?null:focusRow(ctx,profile,fid);
+        if(!creating&&(old==null||n(field(old,"b"))!=profile||!"ACTIVE".equals(before.getString("status"))))return error("focus_not_active");
+        if(!creating&&(before.getLong("updated_at")!=p.getLong("expected_updated_at")||focusActiveSelection(profile,fid)||before.getLong("unclaimed_focus_seconds")!=0))return error("focus_changed_or_running_or_unclaimed_reward");
+        String history=creating?null:focusHistoryState(ctx,profile,fid);
+        String title=text(p,"title",creating?null:(String)field(old,"f"),200),desc=p.has("description")&&p.isNull("description")?null:text(p,"description",creating?null:(String)field(old,"g"),2000),icon=p.has("icon")&&p.isNull("icon")?null:text(p,"icon",creating?null:(String)field(old,"h"),64);
+        if(title==null)return error("title_required");if(p.has("icon")&&icon!=null&&!ImagesHelper.plainIcon(icon))return error("invalid_focus_icon");
+        int w=focusSeconds(p,"work_minutes",creating?1500:(int)n(field(old,"i"))),b=focusSeconds(p,"break_minutes",creating?300:(int)n(field(old,"j"))),l=focusSeconds(p,"long_break_minutes",creating?900:(int)n(field(old,"k"))),interval=focusInt(p,"long_break_interval",creating?4:(int)n(field(old,"l"))),cd=focusSeconds(p,"countdown_minutes",creating?1800:(int)n(field(old,"m")));
+        Integer sw=p.has("stopwatch_reward_interval_minutes")?(p.isNull("stopwatch_reward_interval_minutes")?null:focusInt(p,"stopwatch_reward_interval_minutes",1)):(creating?null:(Integer)field(old,"n"));
+        List<String> tags=creating?Collections.emptyList():focusTags(ctx,profile,fid);
+        Set<Long> links=creating?Collections.emptySet():focusLinks(ctx,profile,fid);
+        Object linkModel=focusLinkModel(ctx,profile,fid,p,links);Set<Long> expectedLinks=new LinkedHashSet<>(links);
+        if(p.has("linked_task_ids")){expectedLinks.clear();JSONArray a=p.getJSONArray("linked_task_ids");for(int i=0;i<a.length();i++)expectedLinks.add(parseId(new JSONObject().put("id",a.get(i)),"id"));}
+        JSONObject specified=p.optJSONObject("rewards");if(p.has("rewards")&&specified==null)return error("invalid_focus_rewards");
+        if(specified!=null){Iterator<String> ki=specified.keys();while(ki.hasNext())if(!Arrays.asList(FMODES).contains(ki.next()))return error("invalid_focus_reward_mode");}
+        JSONArray[] wants=new JSONArray[3];Object[] models=new Object[3];
+        for(int m=0;m<3;m++){
+            JSONArray existing=creating?new JSONArray():focusRewardRows(ctx,profile,fid,m);
+            boolean change=specified!=null&&specified.has(FMODES[m]);wants[m]=change?specified.getJSONArray(FMODES[m]):existing;
+            focusRewardSet(wants[m]);models[m]=change?focusRewardModel(ctx,profile,fid,m,wants[m]):creating?null:field(old,FREW[m]);
+            if(models[m]==null&&wants[m].length()!=0)return error("native_focus_reward_model_unavailable");
+        }
+        if(sw==null&&wants[2].length()>0)return error("stopwatch_reward_interval_required");
+        if(NativeUlives.profile()!=profile)return error("profile_changed");
+        if(!creating&&(focusRow(ctx,profile,fid).getLong("updated_at")!=before.getLong("updated_at")||focusActiveSelection(profile,fid)))return error("focus_changed_or_running");
+        long outId=creating?n(call(r,"d",ts(long.class,String.class,String.class,String.class,int.class,int.class,int.class,int.class,int.class,Integer.class,List.class,"rt9","rt9","rt9","ow4"),profile,title,desc,icon,w,b,l,interval,cd,sw,tags,models[0],models[1],models[2],linkModel)):fid;
+        if(!creating)call(r,"w",ts(long.class,long.class,String.class,String.class,String.class,int.class,int.class,int.class,int.class,int.class,Integer.class,List.class,"rt9","rt9","rt9",Long.class,"ow4"),profile,fid,title,desc,icon,w,b,l,interval,cd,sw,tags,models[0],models[1],models[2],Long.MIN_VALUE,linkModel);
+        JSONObject actual=focusRead(ctx,profile,outId);
+        if(!title.equals(actual.getString("title"))||!Objects.equals(desc,nullable(actual,"description"))||!Objects.equals(icon,nullable(actual,"icon"))||actual.getInt("work_seconds")!=w||actual.getInt("break_seconds")!=b||actual.getInt("long_break_seconds")!=l||actual.getInt("long_break_interval")!=interval||actual.getInt("countdown_seconds")!=cd||!(sw==null?actual.isNull("stopwatch_reward_interval_minutes"):sw.intValue()==actual.getInt("stopwatch_reward_interval_minutes"))||!focusLinks(ctx,profile,outId).equals(expectedLinks)||!tags.equals(focusTags(ctx,profile,outId)))return actual.put("error","native_focus_save_not_verified");
+        for(int m=0;m<3;m++)if(!focusRewardSet(wants[m]).equals(focusRewardSet(focusRewardRows(ctx,profile,outId,m))))return actual.put("error","native_focus_rewards_not_verified");
+        if(actual.getLong("unclaimed_focus_seconds")!=0||(!creating&&!history.equals(focusHistoryState(ctx,profile,outId))))return actual.put("error","native_focus_history_or_unclaimed_reward_changed");
+        return actual;
+    }
+
     static JSONObject execute(Context ctx,long profile,String op,JSONObject p,String requestId)throws Exception{
         if(profile!=profile())return error("active_profile_changed");
         if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
@@ -828,6 +1136,11 @@ final class NativeUlives {
         if(p.optLong("points",0)!=0||p.has("due_date"))return error("rewards_and_scheduling_not_supported_in_beta");
         String profileId=String.valueOf(profile);
         switch(op){
+            case "focus.list": return focusList(ctx,profile);
+            case "focus.get": return focusRead(ctx,profile,parseId(p,"id"));
+            case "focus.rewards_preview": {long fid=parseId(p,"id");return focusRead(ctx,profile,fid);}
+            case "focus.create": return focusEdit(ctx,profile,p,true);
+            case "focus.update": return focusEdit(ctx,profile,p,false);
             case "backup.ready":
             case "backup.status":
             case "backup.start":
@@ -859,15 +1172,39 @@ final class NativeUlives {
             case "categories.achievement_create_batch": return achievementCategoryBatch(ctx,profile,p);
             case "achievements.create_batch": return achievementCreateBatch(ctx,profile,p,requestId);
             case "attributes.dependencies": return AttributeDependencies.execute(ctx,profile,p);
+            case "attributes.status_model_create": return statusModelCreate(ctx,profile,p);
+            case "attributes.status_model_update": return statusModelUpdate(ctx,profile,p);
+            case "attributes.status_model_bind": return statusModelBind(ctx,profile,p);
             case "attributes.list": {
-                JSONArray models=query(ctx,"SELECT id,name AS title,is_default,model_kind,prevent_negative_experience,per_level_gradients_json AS internal_config FROM LevelModel WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId);
-                for(int i=0;i<models.length();i++){JSONObject model=models.getJSONObject(i);String nativeConfig=nullable(model,"internal_config");model.remove("internal_config");if(model.optInt("model_kind")==1){try{Object bounds=call(c("kw8"),"c",ts(String.class),nativeConfig);model.put("minimum",n(field(bounds,"a"))).put("maximum",n(field(bounds,"b")));}catch(Throwable ignored){}}}
-                return new JSONObject().put("attributes",query(ctx,"SELECT a.id,a.name AS title,a.description,a.icon,a.color,a.group_id,e.experience,e.level_model_id,e.follows_default,l.model_kind,l.name AS level_model_name,r.user_enabled AS reset_enabled FROM Attribute a LEFT JOIN UserAttributeExperience e ON a.id=e.attribute_id AND a.profile_id=e.profile_id LEFT JOIN LevelModel l ON e.level_model_id=l.id AND e.profile_id=l.profile_id LEFT JOIN AttributeResetRuleRecord r ON r.profile_id=a.profile_id AND r.attribute_id=a.id WHERE a.profile_id=? ORDER BY a.order_index,a.id LIMIT 100",profileId))
+                JSONArray models=query(ctx,"SELECT l.id,l.name AS title,l.description,l.is_default,l.model_kind,l.updated_at,l.prevent_negative_experience,l.per_level_gradients_json AS internal_config,(SELECT COUNT(*) FROM UserAttributeExperience e WHERE e.profile_id=l.profile_id AND e.level_model_id=l.id) AS bound_count,(SELECT CASE WHEN COUNT(*)=1 THEN MIN(e.attribute_id) ELSE NULL END FROM UserAttributeExperience e WHERE e.profile_id=l.profile_id AND e.level_model_id=l.id) AS bound_attribute_id,(SELECT CASE WHEN COUNT(*)=1 THEN MIN(e.experience) ELSE NULL END FROM UserAttributeExperience e WHERE e.profile_id=l.profile_id AND e.level_model_id=l.id) AS bound_experience FROM LevelModel l WHERE l.profile_id=? ORDER BY l.order_index,l.id LIMIT 100",profileId);
+                for(int i=0;i<models.length();i++){
+                    JSONObject model=models.getJSONObject(i);
+                    if(model.optInt("model_kind")==1){
+                        try{statusDecode(model,"internal_config");}
+                        catch(Throwable ignored){model.put("status_config_verified",false);}
+                    }
+                    model.remove("internal_config");
+                }
+                return new JSONObject().put("attributes",query(ctx,"SELECT a.id,a.updated_at,a.name AS title,a.description,a.icon,a.color,a.group_id,e.experience,e.level_model_id,e.follows_default,l.model_kind,l.name AS level_model_name,r.user_enabled AS reset_enabled FROM Attribute a LEFT JOIN UserAttributeExperience e ON a.id=e.attribute_id AND a.profile_id=e.profile_id LEFT JOIN LevelModel l ON e.level_model_id=l.id AND e.profile_id=l.profile_id LEFT JOIN AttributeResetRuleRecord r ON r.profile_id=a.profile_id AND r.attribute_id=a.id WHERE a.profile_id=? ORDER BY a.order_index,a.id LIMIT 100",profileId))
                   .put("groups",query(ctx,"SELECT id,name AS title,description FROM AttributeGroup WHERE profile_id=? ORDER BY order_index,id LIMIT 100",profileId))
                   .put("level_models",models);
             }
             case "attributes.create": if(p.has("icon")&&!ImagesHelper.plainIcon(p.getString("icon")))return error("use_images_attach_for_icons");return attributeSave(ctx,profile,p,false);
-            case "attributes.update": if(p.has("icon")&&!ImagesHelper.plainIcon(p.getString("icon")))return error("use_images_attach_for_icons");return attributeSave(ctx,profile,p,true);
+            case "attributes.update":
+                if(p.has("icon")&&!ImagesHelper.plainIcon(p.getString("icon")))return error("use_images_attach_for_icons");
+                if(p.has("level_model_id")){
+                    // A status binding must not bypass the new CAS/XP invariants through the generic update route.
+                    String attrId=String.valueOf(parseId(p,"id")),targetId=String.valueOf(parseId(p,"level_model_id"));
+                    JSONArray currentModel=query(ctx,"SELECT l.model_kind FROM Attribute a JOIN UserAttributeExperience e ON e.attribute_id=a.id AND e.profile_id=a.profile_id JOIN LevelModel l ON l.id=e.level_model_id AND l.profile_id=a.profile_id WHERE a.profile_id=? AND a.id=?",profileId,attrId);
+                    JSONArray targetModel=query(ctx,"SELECT model_kind FROM LevelModel WHERE profile_id=? AND id=?",profileId,targetId);
+                    if(currentModel.length()!=1||targetModel.length()!=1)return error("attribute_binding_not_found");
+                    if(currentModel.getJSONObject(0).getInt("model_kind")!=0||targetModel.getJSONObject(0).getInt("model_kind")!=0)
+                        return error("use_status_model_bind");
+                }
+                return attributeSave(ctx,profile,p,true);
+            case "currencies.settings":case "currencies.list":case "currencies.info":
+            case "currencies.create":case "currencies.update":case "currencies.move":
+            case "currencies.settings_preview":case "currencies.settings_update":case "currencies.delete_preview":case "currencies.delete":return CurrencyModule.execute(ctx,profile,op,p);
             case "inventory.normalize_negative":
             case "categories.shop_info":
             case "categories.shop_group_info":
@@ -882,10 +1219,12 @@ final class NativeUlives {
             case "inventory.list":
                 return new JSONObject().put("items",query(ctx,"SELECT i.id,i.name AS title,COALESCE(u.quantity,0) AS quantity FROM Item i LEFT JOIN UserInventory u ON i.id=u.item_id AND i.profile_id=u.profile_id WHERE i.profile_id=? ORDER BY i.id LIMIT 100",profileId));
             case "shop.price": return offerPrice(ctx,profile,p);
-            case "tasks.rewards_list": {long tid=parseId(p,"id");row(ctx,"Task",profile,tid);return id(tid).put("rewards",readRewardSpecs(ctx,tid,false));}
-            case "tasks.rewards_set": return setTaskRewards(ctx,profile,p,false);
-            case "achievements.rewards_list": {long aid=parseId(p,"id");row(ctx,"Achievement",profile,aid);return id(aid).put("rewards",readRewardSpecs(ctx,aid,true));}
-            case "achievements.rewards_set": return setTaskRewards(ctx,profile,p,true);
+            case "tasks.rewards_list": return rewardSnapshot(ctx,profile,parseId(p,"id"),false);
+            case "tasks.rewards_set": return setTaskRewards(ctx,profile,p,false,false);
+            case "tasks.reward_edit": return setTaskRewards(ctx,profile,p,false,true);
+            case "achievements.rewards_list": return rewardSnapshot(ctx,profile,parseId(p,"id"),true);
+            case "achievements.rewards_set": return setTaskRewards(ctx,profile,p,true,false);
+            case "achievements.reward_edit": return setTaskRewards(ctx,profile,p,true,true);
             case "tasks.list":
                 JSONArray taskRows=query(ctx,"SELECT id,title,description,status,list_id,needs_reflection FROM Task WHERE profile_id=? ORDER BY id DESC LIMIT 100",profileId);
                 Object taskRepo=repo("ypb");
@@ -1019,17 +1358,9 @@ final class NativeUlives {
                     return id(item).put("offer_id",String.valueOf(offer));
                 }catch(Throwable e){return error("item_created_offer_uncertain").put("created_item_id",String.valueOf(item));}
             }
-            case "shop.update":{
+            case "shop.update":
                 if(p.has("price"))return error("use_shop_price_with_offer_id");
-                long id=parseId(p,"id");JSONObject existing=row(ctx,"Item",profile,id);
-                Object r=repo("gi6"),item=call(r,"y",ts(Long.class,long.class,boolean.class,boolean.class),profile,id,true,false);
-                if(item==null||n(field(item,"b"))!=profile)return error("not_found");
-                String title=text(p,"title",existing.getString("title"),200),desc=text(p,"description",existing.optString("description",null),2000);
-                Object nativeUpdate=create("vl",ts("gi6",long.class,long.class,"qi6",String.class,String.class,String.class,String.class,Long.class,"vm6"),
-                    r,profile,id,field(item,"m"),title,desc,field(item,"e"),field(item,"f"),p.has("list_id")?selectedList(ctx,profile,p,"ItemList"):field(item,"i"),field(item,"l"));
-                call(call(r,"t",ts()),"z",ts("t55"),nativeUpdate);
-                verify(ctx,"Item",profile,id,title,desc);return id(id);
-            }
+                return CurrencyModule.editItem(ctx,profile,p,false);
             default:return error("unsupported_operation");
         }
     }

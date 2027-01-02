@@ -87,10 +87,11 @@ public final class Bridge {
         if(!resumed||paused||config==null||generation!=pollGeneration)return;
         nextPoll=WORK.schedule(()->{
             synchronized(POLL_LOCK){if(generation!=pollGeneration)return;nextPoll=null;}
-            int outcome=poll(c);
+            long[] serverHintMs={0};
+            int outcome=poll(c,serverHintMs);
             synchronized(POLL_LOCK){
                 if(generation!=pollGeneration||!resumed||paused||config==null)return;
-                long next=outcome==INACTIVE?15:cadence.after(outcome!=NO_NETWORK,outcome==COMMAND);
+                long next=outcome==INACTIVE?15:cadence.after(outcome!=NO_NETWORK,outcome==COMMAND,serverHintMs[0]);
                 scheduleLocked(c,generation,next);
             }
         },delay,TimeUnit.SECONDS);
@@ -238,7 +239,7 @@ public final class Bridge {
     private static boolean foreground() {
         Activity a=activity.get();return resumed&&a!=null&&!a.isFinishing()&&!a.isDestroyed()&&a.hasWindowFocus();
     }
-    private static int poll(Context c) {
+    private static int poll(Context c,long[] serverHintMs) {
         Config conf=config;
         if(conf==null||paused||!foreground()){ConnectionJournal.activity(false);return INACTIVE;}
         boolean attempted=false;
@@ -247,10 +248,18 @@ public final class Bridge {
             boolean profileMatches=NativeUlives.profile()==conf.profile;
             boolean ready=profileMatches && NativeUlives.ready();
             ConnectionJournal.readiness(profileMatches,ready);
-            JSONObject heartbeat=new JSONObject().put("version","0.4.0-beta").put("ready",ready?1:0);
+            JSONObject heartbeat=new JSONObject().put("version","0.4.1-beta").put("ready",ready?1:0);
             if(capabilitiesAcceptedFor==conf)heartbeat.put("capabilities_version",1).put("capabilities",ModuleCapabilities.metadata());
             ConnectionJournal.attempt();attempted=true;
             JSONObject response=post(conf,"/device/poll",heartbeat);
+            // Advisory only and authenticated by the existing paired HTTPS request.
+            // Old 0.4.0 cloud responses have no hint; fallback cadence is unchanged.
+            Object hint=response.opt("poll_after_ms");
+            if(hint instanceof Number){
+                double numeric=((Number)hint).doubleValue();
+                long ms=((Number)hint).longValue();
+                if(Double.isFinite(numeric)&&numeric==ms&&ms>0)serverHintMs[0]=ms;
+            }
             ConnectionJournal.pollSuccess();attempted=false;
             // Old server never sends this flag; continue sending exactly the old heartbeat shape.
             if(config==conf)capabilitiesAcceptedFor=response.optBoolean("accepts_capabilities",false)?conf:null;

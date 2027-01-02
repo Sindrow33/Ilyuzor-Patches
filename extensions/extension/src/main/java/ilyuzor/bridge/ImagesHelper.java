@@ -216,12 +216,90 @@ final class ImagesHelper {
     private static JSONObject snapshot(Context ctx,long profile,Record rec,JSONObject p)throws Exception {
         int index=p.getInt("index");String ref=selectedReference(ctx,profile,rec,index);String hash=fingerprint(ctx,ref);
         if(!current(profile)||read(ctx,profile,rec.kind,rec.id).updated!=rec.updated)return error("entity_changed_during_read");
-        return new JSONObject().put("kind",rec.kind).put("id",String.valueOf(rec.id)).put("profile_id",String.valueOf(profile)).put("title",rec.title).put("updated_at",rec.updated).put("index",index).put("image_sha256",hash);
+        JSONObject result=new JSONObject().put("kind",rec.kind).put("id",String.valueOf(rec.id)).put("profile_id",String.valueOf(profile)).put("title",rec.title).put("updated_at",rec.updated).put("index",index).put("image_sha256",hash);
+        if(rec.kind.equals("task")){
+            String state=taskState(ctx,profile,rec.id,true);
+            if(!current(profile)||read(ctx,profile,rec.kind,rec.id).updated!=rec.updated||
+                    !hash.equals(fingerprint(ctx,selectedReference(ctx,profile,rec,index))))return error("entity_changed_during_read");
+            result.put("task_state_sha256",stateHash(state));
+        }
+        return result;
     }
     private static void verifySelected(Context ctx,long profile,Record rec,JSONObject p,int index)throws Exception {
         if(!current(profile))throw new IllegalStateException("active_profile_changed");Record latest=read(ctx,profile,rec.kind,rec.id);
         if(latest.updated!=rec.updated||!latest.title.equals(rec.title)||!p.getString("expected_title").equals(latest.title)||p.getLong("expected_updated_at")!=latest.updated)throw new IllegalStateException("entity_changed_since_confirmation");
         if(!p.getString("expected_image_sha256").equals(fingerprint(ctx,selectedReference(ctx,profile,latest,index))))throw new IllegalStateException("image_changed_since_confirmation");
+        if(rec.kind.equals("task")){
+            String expected=p.optString("expected_task_state_sha256","");
+            if(!expected.matches("[0-9a-f]{64}"))throw new IllegalStateException("task_state_confirmation_required");
+            if(!expected.equals(stateHash(taskState(ctx,profile,rec.id,true))))throw new IllegalStateException("task_state_changed_since_confirmation");
+        }
+    }
+    /**
+     * Native z9c.l1 is a full editor rather than an image-only setter. The APK contains
+     * only its multi-column UPDATE Task for images. Permit complex tasks only inside a
+     * native transaction whose before/after state proves all non-image semantics are unchanged.
+     * Each row-count is checked because NativeUlives.query has a deliberate 100-row/30KB cap.
+     */
+    private static String exactRows(Context ctx,String table,String predicate,String order,String[] args,String... ignore)throws Exception {
+        JSONArray count=NativeUlives.query(ctx,"SELECT COUNT(*) AS n FROM "+table+" WHERE "+predicate,args);
+        if(count.length()!=1)throw new IllegalStateException("task_preservation_state_unavailable");
+        long n=count.getJSONObject(0).getLong("n");
+        if(n<0||n>100)throw new IllegalStateException("task_preservation_requires_native_editor");
+        JSONArray rows=NativeUlives.query(ctx,"SELECT * FROM "+table+" WHERE "+predicate+" ORDER BY "+order,args);
+        if(rows.length()!=n)throw new IllegalStateException("task_preservation_state_truncated");
+        for(int i=0;i<rows.length();i++)for(String column:ignore)rows.getJSONObject(i).remove(column);
+        return rows.toString();
+    }
+    private static String stateHash(String state)throws Exception {
+        byte[] bytes=java.security.MessageDigest.getInstance("SHA-256").digest(state.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        StringBuilder out=new StringBuilder();for(byte b:bytes)out.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return out.toString();
+    }
+    private static String taskState(Context ctx,long profile,long tid,boolean strict)throws Exception {
+        String id=String.valueOf(tid),p=String.valueOf(profile);
+        String[] one={id},two={p,id};
+        StringBuilder out=new StringBuilder();
+        // Task.updated_at and recurrence.updated_at are native editor bookkeeping.
+        // Include image and timestamps in strict CAS snapshots; omit those only in semantic comparison.
+        out.append(exactRows(ctx,"Task","profile_id=? AND id=?","id",two,strict?new String[0]:new String[]{"images","updated_at"}));
+        out.append(exactRows(ctx,"RecurrenceRuleV2","id IN (SELECT recurrence_rule_v2_id FROM Task WHERE id=?)","id",one,strict?new String[0]:new String[]{"updated_at"}));
+        out.append(exactRows(ctx,"RecurrenceRule","id IN (SELECT recurrence_rule_id FROM Task WHERE id=?)","id",one));
+        out.append(exactRows(ctx,"SubTaskSetting","task_id=?","id",one));
+        out.append(exactRows(ctx,"TaskPeriod","task_id=?","id",one));
+        out.append(exactRows(ctx,"SubTaskPeriod","task_period_id IN (SELECT id FROM TaskPeriod WHERE task_id=?)","id",one));
+        out.append(exactRows(ctx,"TaskCountConfig","task_id=?","id",one));
+        out.append(exactRows(ctx,"TaskPeriodCount","period_id IN (SELECT id FROM TaskPeriod WHERE task_id=?)","id",one));
+        String rewardPredicate="((source_type='TASK' AND source_id=?) OR (source_type='SUBTASK' AND source_id IN (SELECT id FROM SubTaskSetting WHERE task_id=?)))";
+        String[] duplicate={id,id};
+        out.append(exactRows(ctx,"RewardSource",rewardPredicate,"id",duplicate));
+        out.append(exactRows(ctx,"Reward","reward_source_id IN (SELECT id FROM RewardSource WHERE "+rewardPredicate+")","id",duplicate));
+        out.append(exactRows(ctx,"TaskCustomOrder","task_id=?","task_id",one));
+        out.append(exactRows(ctx,"TaskGroupCustomOrder","task_id=?","profile_id,group_id,task_id",one));
+        out.append(exactRows(ctx,"SmartTaskCustomOrder","task_id=?","profile_id,smart_list_id,task_id",one));
+        out.append(exactRows(ctx,"SmartTaskListMembership","task_id=?","profile_id,smart_list_id,task_id",one));
+        out.append(exactRows(ctx,"TaskDependency","dependent_task_id=? OR prerequisite_task_id=?","id",duplicate));
+        out.append(exactRows(ctx,"FocusTaskTaskLink","task_id=?","task_id",one));
+        out.append(exactRows(ctx,"TimeRecord","task_id=?","id",one));
+        if(!current(profile))throw new IllegalStateException("active_profile_changed");
+        return out.toString();
+    }
+    private static void verifyNativeTaskCopy(Object old,Object updated,int index,String ref)throws Exception {
+        // a1c copy-default mask: all 28 primary constructor fields preserved except f (images).
+        for(char field='a';field<='z';field++)if(field!='f'&&!Objects.equals(get(old,String.valueOf(field)),get(updated,String.valueOf(field))))
+            throw new IllegalStateException("native_task_copy_changed_unrelated_field");
+        for(String field:new String[]{"A","B"})if(!Objects.equals(get(old,field),get(updated,field)))
+            throw new IllegalStateException("native_task_copy_changed_unrelated_field");
+        List<?> was=taskImages(old),now=taskImages(updated);
+        if(was.size()!=now.size())throw new IllegalStateException("task_image_count_changed");
+        for(int i=0;i<was.size();i++)if(i==index?!ref.equals(reference(now.get(i))):!Objects.equals(was.get(i),now.get(i)))
+            throw new IllegalStateException("task_image_copy_not_verified");
+    }
+    private static void verifyTaskImages(List<?> before,List<?> actual,int index,String ref)throws Exception {
+        if(before.size()!=actual.size())throw new IllegalStateException("task_image_count_changed");
+        for(int i=0;i<before.size();i++){
+            if(i==index){if(!ref.equals(reference(actual.get(i))))throw new IllegalStateException("task_image_replacement_not_verified");}
+            else if(!Objects.equals(before.get(i),actual.get(i)))throw new IllegalStateException("unrelated_task_image_changed");
+        }
     }
     private static Object replacedTaskImage(Object task,int index,String ref)throws Exception {
         List<?> old=taskImages(task);if(index<0||index>=old.size())throw new IllegalArgumentException("image_index_not_found");
@@ -237,7 +315,6 @@ final class ImagesHelper {
         if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
         String kind=p.getString("kind");if(!kind.equals("task")&&!kind.equals("item"))return error("hq_kind_not_supported_yet");
         Record rec=read(ctx,profile,kind,id(p));int index=p.getInt("index");verifySelected(ctx,profile,rec,p,index);
-        if(kind.equals("task")&&!((List<?>)get(task(repo("ypb"),profile,rec.id),"p")).isEmpty())return error("complex_task_edit_not_supported");
         return new JSONObject().put("ready",true);
     }
     /** One explicit HQ task image replacement or item icon update; caller supplies bytes fetched only from paired private origin. */
@@ -247,7 +324,7 @@ final class ImagesHelper {
         if(!"1.14.6".equals(ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionName))return error("unsupported_app_version");
         String kind=p.getString("kind");if(!kind.equals("task")&&!kind.equals("item"))return error("hq_kind_not_supported_yet");
         Record rec=read(ctx,profile,kind,id(p));int index=p.getInt("index");verifySelected(ctx,profile,rec,p,index);
-        if(kind.equals("task")){Object old=task(repo("ypb"),profile,rec.id);if(!((List<?>)get(old,"p")).isEmpty())return error("complex_task_edit_not_supported");}
+        final String expectedState=kind.equals("task")?taskState(ctx,profile,rec.id,true):null;
         String oldRef=selectedReference(ctx,profile,rec,index);String ref=prepareRaster(ctx,bytes,true);
         // Native publication comes first; old image is never deleted. If a race occurs the new file is an orphan for native cleanup.
         verifySelected(ctx,profile,rec,p,index);
@@ -255,11 +332,31 @@ final class ImagesHelper {
             JSONObject meta=new JSONObject(p.toString()).put("internal_expected_icon",oldRef==null?JSONObject.NULL:oldRef);
             return ShopModule.commitIcon(ctx,profile,meta,ref);
         }
-        Object r=repo("ypb"),db=call(r,"O",ts());final List<String> expectedRefs=new ArrayList<>();
+        Object r=repo("ypb"),db=call(r,"O",ts());
+        final String[] committedState=new String[1];
+        final List<Object> priorImages=new ArrayList<>();
         Object callback=Proxy.newProxyInstance(c("t55").getClassLoader(),new Class<?>[]{c("t55")},(o,m,args)->{
-            if("f".equals(m.getName())){verifySelected(ctx,profile,rec,p,index);Object old=task(r,profile,rec.id);if(!((List<?>)get(old,"p")).isEmpty())throw new IllegalStateException("complex_task_edit_not_supported");List<?> list=taskImages(old);for(int i=0;i<list.size();i++)expectedRefs.add(i==index?ref:reference(list.get(i)));call(r,"l1",ts("a1c"),replacedTaskImage(old,index,ref));return get(c("bsd"),"a");}
+            if("f".equals(m.getName())){
+                verifySelected(ctx,profile,rec,p,index);
+                if(!expectedState.equals(taskState(ctx,profile,rec.id,true)))throw new IllegalStateException("task_state_changed_since_confirmation");
+                Object old=task(r,profile,rec.id);
+                priorImages.addAll(taskImages(old));
+                String semantic=taskState(ctx,profile,rec.id,false);
+                Object updated=replacedTaskImage(old,index,ref);
+                verifyNativeTaskCopy(old,updated,index,ref);
+                call(r,"l1",ts("a1c"),updated);
+                // Any mismatch throws inside the native transaction, causing rollback.
+                if(!semantic.equals(taskState(ctx,profile,rec.id,false)))throw new IllegalStateException("task_image_edit_would_change_task_state");
+                verifyTaskImages(priorImages,taskImages(task(r,profile,rec.id)),index,ref);
+                committedState[0]=taskState(ctx,profile,rec.id,true);
+                return get(c("bsd"),"a");
+            }
             if("toString".equals(m.getName()))return "Personal task image replacement";if("hashCode".equals(m.getName()))return System.identityHashCode(o);if("equals".equals(m.getName()))return o==args[0];throw new UnsupportedOperationException();});
-        call(db,"z",ts("t55"),callback);call(r,"u0",ts(long.class,String.class),rec.id,"Bridge image replacement");List<?> actual=taskImages(task(r,profile,rec.id));if(actual.size()!=expectedRefs.size())return error("task_image_count_changed");for(int i=0;i<actual.size();i++)if(!Objects.equals(expectedRefs.get(i),reference(actual.get(i))))return error("task_image_replacement_not_verified");
+        call(db,"z",ts("t55"),callback);
+        if(committedState[0]==null||!committedState[0].equals(taskState(ctx,profile,rec.id,true)))return error("task_image_save_not_verified");
+        verifyTaskImages(priorImages,taskImages(task(r,profile,rec.id)),index,ref);
+        call(r,"u0",ts(long.class,String.class),rec.id,"Bridge image replacement");
+        if(!committedState[0].equals(taskState(ctx,profile,rec.id,true)))return error("task_image_post_edit_state_changed");
         return new JSONObject().put("kind",kind).put("id",String.valueOf(rec.id)).put("index",index).put("image_saved",true);
     }
     static JSONObject execute(Context ctx,long profile,String op,JSONObject p,AttributeCommit attributeCommit)throws Exception {
