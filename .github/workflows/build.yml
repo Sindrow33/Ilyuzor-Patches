@@ -42,7 +42,7 @@ jobs:
           cp -a patches/src/main/kotlin/. toolchain/patches/src/main/kotlin/
           cp -a extensions/extension/src/main/java/. toolchain/extensions/extension/src/main/java/
           sed -i 's/group = "app.template"/group = "ilyuzor.patches"/;s/UserXYZ Patches/Ilyuzor Patches/;s/Patches for apps I like/Personal ULives bridge/;s#git@github.com:UserXYZ/morphe-patches.git#https://github.com/Sindrow33/Ilyuzor-Patches#;s/Awesome dev/Ilyuzor/' toolchain/patches/build.gradle.kts
-          sed -i 's/version = 1.0.0/version = 0.4.2-dev.1/' toolchain/gradle.properties
+          sed -i 's/version = 1.0.0/version = 0.4.3-dev.1/' toolchain/gradle.properties
       - name: Build and verify MPP
         working-directory: toolchain
         run: |

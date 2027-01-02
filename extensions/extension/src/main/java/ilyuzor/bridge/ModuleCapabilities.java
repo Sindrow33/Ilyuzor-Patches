@@ -73,6 +73,7 @@ public final class ModuleCapabilities {
             case "categories.shop_info":case "categories.shop_group_info":
             case "categories.shop_update":case "categories.shop_group_update":
             case "categories.shop_delete":case "categories.shop_group_delete":
+            case "shop.output_get":case "shop.output_edit":
             case "shop.effects_list":case "shop.effect_edit":
             case "shop.price":case "shop.list":case "shop.create":case "shop.update":return shop;
             case "attributes.list":case "attributes.dependencies":case "attributes.create":case "attributes.update":

@@ -1212,6 +1212,7 @@ final class NativeUlives {
             case "categories.shop_group_update":
             case "categories.shop_delete":
             case "categories.shop_group_delete": return ShopModule.execute(ctx,profile,op,p);
+            case "shop.output_get":case "shop.output_edit": return ShopOutput.execute(ctx,profile,op,p);
             case "shop.effects_list":
             case "shop.effect_edit": return ShopEffects.execute(ctx,profile,op,p);
             case "inventory.adjust": return adjustInventory(ctx,profile,p);
