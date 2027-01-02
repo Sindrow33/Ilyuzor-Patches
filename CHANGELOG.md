@@ -1,5 +1,5 @@
 # Changelog
 
-## 0.4.0-dev.1
+## 0.4.1-dev.1
 
-Signed experimental modular update for ULives 1.14.6. Shared foreground connection core and selectable task, achievement, shop, characteristic, appearance, diagnostics and backup modules; separate local avatar preview option. Preserves pairing and signing key; keeps the original package and Premium untouched. Device runtime validation still required.
+Signed experimental modular update for ULives 1.14.6. Improves image upload and replacement, bounded polling, exact reward ranges, currency editing, custom status models, and adds optional native focus editor and focus progress notification. Preserves pairing, signing key and Premium. Focus runtime scheduling, custom notification sounds, linked-attribute removal and device runtime validation remain pending.
