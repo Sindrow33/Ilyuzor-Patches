@@ -259,10 +259,10 @@ final class ImagesHelper {
         String id=String.valueOf(tid),p=String.valueOf(profile);
         String[] one={id},two={p,id};
         StringBuilder out=new StringBuilder();
-        // Task.updated_at and recurrence.updated_at are native editor bookkeeping.
+        // Only the Task timestamp and images may change.
         // Include image and timestamps in strict CAS snapshots; omit those only in semantic comparison.
         out.append(exactRows(ctx,"Task","profile_id=? AND id=?","id",two,strict?new String[0]:new String[]{"images","updated_at"}));
-        out.append(exactRows(ctx,"RecurrenceRuleV2","id IN (SELECT recurrence_rule_v2_id FROM Task WHERE id=?)","id",one,strict?new String[0]:new String[]{"updated_at"}));
+        out.append(exactRows(ctx,"RecurrenceRuleV2","id IN (SELECT recurrence_rule_v2_id FROM Task WHERE id=?)","id",one));
         out.append(exactRows(ctx,"RecurrenceRule","id IN (SELECT recurrence_rule_id FROM Task WHERE id=?)","id",one));
         out.append(exactRows(ctx,"SubTaskSetting","task_id=?","id",one));
         out.append(exactRows(ctx,"TaskPeriod","task_id=?","id",one));
@@ -308,6 +308,38 @@ final class ImagesHelper {
         return call(c("a1c"),"a",ts("a1c",long.class,String.class,String.class,String.class,List.class,"ng7","ng7",Long.class,Long.class,List.class,"qe9","q3c",List.class,List.class,"rt9",int.class,int.class,int.class,"hpb",boolean.class,String.class,"rhb",int.class),
             task,0L,null,null,null,updated,null,null,null,null,null,null,null,null,null,null,0,0,0,null,false,null,null,268435455&~32);
     }
+    // Only called in the existing transaction after strict state + selected file CAS.
+    // Use the app's list serializer, timestamp codec and transactional Task invalidation.
+    // The general task editor also rewrites unrelated columns and reconciles periods.
+    private static void writeTaskImages(Object db,long profile,Record rec,List<?> images)throws Exception {
+        Object queries=get(get(db,"q"),"P");
+        Object driver=get(queries,"q");
+        if(!c("hqc").isInstance(queries)||!c("s4b").isInstance(driver))
+            throw new IllegalStateException("task_image_driver_unavailable");
+        Object codec=call(get(c("wu5"),"Companion"),"serializer",ts());
+        Object listCodec=make("j71",ts("tq6",int.class),codec,0);
+        String json=(String)call(get(c("yo6"),"a"),"c",ts("tq6",Object.class),listCodec,images);
+        long now=n(call(c("t1g"),"c",ts("ng7"),call(c("t1g"),"n",ts())));
+        Class<?> fn=c("t55");
+        Object binder=Proxy.newProxyInstance(fn.getClassLoader(),new Class<?>[]{fn},(self,m,args)->{
+            if("f".equals(m.getName())){
+                Object stmt=args[0];
+                call(stmt,"b",ts(int.class,String.class),0,json);
+                long[] values={now,profile,rec.id,rec.updated};
+                for(int i=0;i<values.length;i++)call(stmt,"d",ts(int.class,Long.class),i+1,values[i]);
+                return get(c("bsd"),"a");
+            }
+            if("toString".equals(m.getName()))return "Task image binder";
+            if("hashCode".equals(m.getName()))return System.identityHashCode(self);
+            if("equals".equals(m.getName()))return self==args[0];
+            throw new UnsupportedOperationException();
+        });
+        // Null statement ID prevents collisions with generated cached statements.
+        String sql="UPDATE Task SET images=?, updated_at=? WHERE profile_id=? AND id=? AND updated_at=?";
+        Object result=call(driver,"T",ts(Integer.class,String.class,int.class,fn),null,sql,5,binder);
+        if(n(call(result,"getValue",ts()))!=1L)throw new IllegalStateException("task_image_update_conflict");
+        call(queries,"d0",ts(int.class,fn),369140680,make("fmc",ts(int.class),9));
+    }
     /** Validate the confirmed target before any private media download or native file write. */
     static JSONObject preflightBlob(Context ctx,long profile,JSONObject p)throws Exception {
         if(Looper.myLooper()==Looper.getMainLooper()||!current(profile))return error("background_profile_required");
@@ -344,7 +376,7 @@ final class ImagesHelper {
                 String semantic=taskState(ctx,profile,rec.id,false);
                 Object updated=replacedTaskImage(old,index,ref);
                 verifyNativeTaskCopy(old,updated,index,ref);
-                call(r,"l1",ts("a1c"),updated);
+                writeTaskImages(db,profile,rec,taskImages(updated));
                 // Any mismatch throws inside the native transaction, causing rollback.
                 if(!semantic.equals(taskState(ctx,profile,rec.id,false)))throw new IllegalStateException("task_image_edit_would_change_task_state");
                 verifyTaskImages(priorImages,taskImages(task(r,profile,rec.id)),index,ref);
