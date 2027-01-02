@@ -63,7 +63,7 @@ public final class ModuleCapabilities {
             case "categories.task_create":
             case "tasks.list":case "tasks.create":case "tasks.update":case "tasks.complete":case "tasks.schedule_get":case "tasks.schedule_set":
             case "subtasks.list":case "subtasks.complete":case "subtasks.create":case "subtasks.update":case "subtasks.complete_batch":case "moods.list":case "tasks.reflect":
-            case "tasks.rewards_list":case "tasks.rewards_set":case "tasks.reward_edit":return tasks;
+            case "tasks.reward_refresh":case "tasks.rewards_list":case "tasks.rewards_set":case "tasks.reward_edit":return tasks;
             case "categories.achievement_create":case "categories.achievement_create_batch":
             case "achievements.list":case "achievements.create":case "achievements.create_batch":
             case "achievements.update":case "achievements.complete":case "achievements.rewards_list":

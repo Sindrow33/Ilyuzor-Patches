@@ -172,6 +172,42 @@ final class NativeUlives {
     private static String nativeRewardKey(Object entry,boolean item)throws Exception {return (item?"ITEM":"EXPERIENCE")+":"+n(field(field(entry,"t"),"a"));}
     private static Map<String,Object> nativeRewardMap(Object model)throws Exception {Map<String,Object> out=new LinkedHashMap<>();if(model==null)return out;for(boolean item:new boolean[]{false,true})for(Object entry:(List<?>)field(model,item?"g":"f")){if(!c(item?"tl6":"tc4").isInstance(entry)||out.put(nativeRewardKey(entry,item),entry)!=null)throw new IllegalStateException("unknown_or_duplicate_native_reward");}return out;}
     private static Map<String,String> logicalNativeRewards(Map<String,Object> entries)throws Exception {Map<String,String> out=new LinkedHashMap<>();for(Map.Entry<String,Object> e:entries.entrySet())out.put(e.getKey(),n(field(e.getValue(),"u"))+":"+n(field(e.getValue(),"v")));return out;}
+    // Match the native task editor's SQLDelight invalidation without submitting a full task edit.
+    private static void invalidateTaskCard(Object repository)throws Exception {
+        Object queries=field(field(call(repository,"O",ts()),"q"),"P");
+        if(!c("hqc").isInstance(queries))throw new IllegalStateException("task_queries_unavailable");
+        call(queries,"d0",ts(int.class,"t55"),369140680,create("fmc",ts(int.class),9));
+    }
+    private static JSONObject refreshTaskCard(Context ctx,long profile,JSONObject p)throws Exception {
+        statusKeys(p,"id","expected_title","expected_updated_at","expected_rewards","confirmed");
+        if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");
+        long tid=statusId(p,"id"),updated=statusTimestamp(p,"expected_updated_at");
+        String title=statusText(p,"expected_title",null,200);
+        JSONArray expected=p.getJSONArray("expected_rewards");
+        if(title==null||expected.length()==0||expected.length()>100)return error("configured_reward_required");
+        Object r=repo("ypb");
+        transaction(r,"O",()->{
+            if(profile()!=profile)throw new IllegalStateException("profile_changed");
+            JSONObject row=rewardEntitySnapshot(ctx,profile,tid,false);
+            if(!title.equals(row.getString("title"))||updated!=row.getLong("updated_at"))
+                throw new IllegalStateException("reward_entity_changed");
+            JSONArray actual=readRewardSpecs(ctx,tid,false);
+            if(!rewardRows(actual,true).equals(rewardRows(expected,true)))throw new IllegalStateException("reward_rules_changed");
+            Object task=call(r,"U",ts(long.class,boolean.class),tid,true);
+            if(task==null||n(field(task,"a"))!=tid||n(field(task,"b"))!=profile)
+                throw new IllegalStateException("task_not_found");
+            Object source=field(task,"u");
+            if(source==null||n(field(source,"c"))!=tid||
+               n(field(source,"a"))!=actual.getJSONObject(0).getLong("source_row_id")||
+               !logicalNativeRewards(nativeRewardMap(source)).equals(rewardRows(actual,false)))
+                throw new IllegalStateException("native_reward_model_mismatch");
+            if(profile()!=profile)throw new IllegalStateException("profile_changed");
+            invalidateTaskCard(r);
+            return null;
+        });
+        return id(tid).put("native_rewards_verified",true).put("refresh_requested",true);
+    }
+
     private static JSONObject setTaskRewards(Context ctx,long profile,JSONObject p,boolean achievement,boolean single)throws Exception {
         if(!Boolean.TRUE.equals(p.opt("confirmed")))return error("explicit_confirmation_required");long entityId=parseId(p,"id");Object r=repo(achievement?"ys":"ypb"),rewardRepo=repo("hv9");
         final Map<String,String> wanted=new LinkedHashMap<>();final boolean[] changedRule={false};
@@ -186,7 +222,9 @@ final class NativeUlives {
             Object changed=sourceId>0?call(c("rt9"),"a",ts("rt9",long.class,"iv9",long.class,"ng7",List.class,List.class,int.class),source,0L,null,0L,null,exp,items,23):create("rt9",ts(long.class,"iv9",long.class,String.class,"ng7",List.class,List.class),0L,field(c("iv9"),achievement?"v":"t"),entityId,"",call(c("t1g"),"n",ts()),exp,items);
             // Native editor recreates Reward rows, but keeps source id and exact unrelated model values/order/rand-key; never touches history.
             if(sourceId==0)call(rewardRepo,achievement?"l":"o",ts(long.class,"rt9"),entityId,changed);else call(rewardRepo,"J",ts("rt9"),changed);
-            if(!wanted.equals(rewardRows(readRewardSpecs(ctx,entityId,achievement),false)))throw new IllegalStateException("reward_update_not_verified");return null;
+            if(!wanted.equals(rewardRows(readRewardSpecs(ctx,entityId,achievement),false)))throw new IllegalStateException("reward_update_not_verified");
+            if(!achievement)invalidateTaskCard(r);
+            return null;
         });
         if(changedRule[0]){if(!achievement)call(r,"u0",ts(long.class,String.class),entityId,"Bridge reward update");else call(r,"A",ts());}JSONObject out=rewardSnapshot(ctx,profile,entityId,achievement);if(!wanted.equals(rewardRows(out.getJSONArray("rewards"),false)))return error("reward_update_not_verified");return out;
     }
@@ -1281,6 +1319,7 @@ final class NativeUlives {
             case "inventory.list":
                 return new JSONObject().put("items",query(ctx,"SELECT i.id,i.name AS title,COALESCE(u.quantity,0) AS quantity FROM Item i LEFT JOIN UserInventory u ON i.id=u.item_id AND i.profile_id=u.profile_id WHERE i.profile_id=? ORDER BY i.id LIMIT 100",profileId));
             case "shop.price": return offerPrice(ctx,profile,p);
+            case "tasks.reward_refresh": return refreshTaskCard(ctx,profile,p);
             case "tasks.rewards_list": return rewardSnapshot(ctx,profile,parseId(p,"id"),false);
             case "tasks.rewards_set": return setTaskRewards(ctx,profile,p,false,false);
             case "tasks.reward_edit": return setTaskRewards(ctx,profile,p,false,true);
